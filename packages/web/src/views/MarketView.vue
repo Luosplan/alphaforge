@@ -10,6 +10,7 @@ import type {
   MarketOverview,
   MinuteResponse,
   Quote,
+  StockProfile,
   TickResponse,
   WatchGroup,
 } from '@/types'
@@ -45,6 +46,10 @@ const tickData = ref<TickResponse | null>(null)
 /* 右侧观察栏：看分时就看逐笔、看 K 线就看筹码，切 tab 时跟着走，
    但用户可以手动改，所以只在 freq 变化时重置 */
 const sideTab = ref<'chip' | 'tick'>('chip')
+
+const profile = ref<StockProfile | null>(null)
+const profileLoading = ref(false)
+const coOpen = ref(false)
 
 /* 市场全景：温度 + 7 大指数。指数详情走抽屉，不占用主图——
    主图始终是「一只票」，把指数塞进去会让点位和股价混在同一个坐标系里。 */
@@ -279,6 +284,21 @@ async function loadTicks() {
   }
 }
 
+async function loadProfile() {
+  const want = code.value
+  profileLoading.value = true
+  profile.value = null
+  coOpen.value = false
+  try {
+    const got = await api.stockProfile(want)
+    if (code.value === want) profile.value = got
+  } catch {
+    if (code.value === want) profile.value = null
+  } finally {
+    if (code.value === want) profileLoading.value = false
+  }
+}
+
 /* 逐笔 15 秒追一次（比报价慢、比分时快）；每追 4 次顺带重算一次筹码，
    因为盘中最后一根 K 线的成交量还在长，筹码峰也会跟着挪。 */
 let tickTimer: number | undefined
@@ -364,6 +384,7 @@ watch([code, freq, adjust, indicatorKeys], loadChart, { deep: true })
 watch(code, () => {
   loadChips()
   loadTicks()
+  loadProfile()
 })
 
 /* 视口高度会随窗口拉高、全屏、DevTools 开合变化，跟着重算折叠与否 */
@@ -373,7 +394,7 @@ function syncViewportHeight() {
 
 onMounted(async () => {
   window.addEventListener('resize', syncViewportHeight)
-  await Promise.all([loadGroups(), loadChart(), loadOverview(), loadChips(), loadTicks()])
+  await Promise.all([loadGroups(), loadChart(), loadOverview(), loadChips(), loadTicks(), loadProfile()])
   scheduleTickRefresh()
   store.bootstrap()
 })
@@ -621,6 +642,50 @@ function flowHeight(net: number) {
               </span>
             </span>
           </div>
+        </div>
+      </div>
+
+      <div class="profile panel">
+        <div class="panel-head">
+          <div class="panel-title">公司与板块</div>
+          <span v-if="profile?.source === 'eastmoney'" class="muted num">
+            东财 F10 · {{ profile.updated?.replace('T', ' ').slice(0, 16) }}
+          </span>
+          <span v-else-if="profile" class="muted">本地行业与概念</span>
+        </div>
+        <div class="panel-body profile-body">
+          <div v-if="profileLoading" class="muted">正在读取公司资料…</div>
+          <template v-else-if="profile">
+            <div class="co-tags">
+              <span v-if="profile.board_tag" class="chip">
+                {{ profile.board_tag }} · {{ profile.board_name }}
+              </span>
+              <span v-if="profile.industry" class="chip">{{ profile.industry }}</span>
+              <span v-for="c in profile.concepts" :key="c" class="chip">{{ c }}</span>
+            </div>
+            <div v-if="profile.em_industry" class="co-line">
+              <span class="k">产业链</span>
+              <span>{{ profile.em_industry }}</span>
+            </div>
+            <div v-if="profile.main_business" class="co-line">
+              <span class="k">主营业务</span>
+              <span class="strong">{{ profile.main_business }}</span>
+            </div>
+            <p
+              v-if="profile.profile"
+              class="co-text"
+              :class="{ clamped: !coOpen }"
+              @click="coOpen = !coOpen"
+            >
+              {{ profile.profile }}
+            </p>
+            <div v-if="profile.found_date || profile.reg_capital" class="co-meta muted">
+              <span v-if="profile.found_date">成立 {{ profile.found_date }}</span>
+              <span v-if="profile.reg_capital">注册资本 {{ fmtNum(Number(profile.reg_capital), 0) }} 万元</span>
+              <span v-if="profile.csrc">证监会分类 {{ profile.csrc }}</span>
+            </div>
+          </template>
+          <div v-else class="muted">暂无公司资料</div>
         </div>
       </div>
     </section>
@@ -1072,6 +1137,56 @@ function flowHeight(net: number) {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.profile-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.co-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.co-line {
+  display: flex;
+  gap: 10px;
+  line-height: 1.5;
+}
+
+.co-line .k {
+  flex: none;
+  width: 56px;
+  color: var(--af-ink-3);
+}
+
+.co-line .strong {
+  font-weight: 600;
+}
+
+.co-text {
+  margin: 0;
+  line-height: 1.65;
+  color: var(--af-ink-2);
+  cursor: pointer;
+}
+
+.co-text.clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.co-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11.5px;
 }
 
 .flow-nums {

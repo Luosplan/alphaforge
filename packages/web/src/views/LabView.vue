@@ -15,6 +15,7 @@
  * 回测交给右栏和左栏底部的按钮，跑完就落盘，下次打开直接读。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete, Edit } from '@element-plus/icons-vue'
 import { api, type LabStrategyDetail } from '@/api'
@@ -32,6 +33,8 @@ import Sparkline from '@/components/Sparkline.vue'
 import EquityChart from '@/components/EquityChart.vue'
 import StrategyEditor from '@/components/StrategyEditor.vue'
 
+const router = useRouter()
+
 const loading = ref(true)
 const overview = ref<LabOverview | null>(null)
 const busy = ref('')
@@ -47,6 +50,20 @@ const detail = ref<LabStrategyDetail | null>(null)
 /* 右栏页签。`board` 只在「全部策略」下存在：选中某条策略之后，
  * 首屏是它的收益概览，计划卡、测试收益、模拟盘、进化各占一页。 */
 const rightTab = ref<'board' | 'overview' | 'plans' | 'backtest' | 'paper' | 'evolution'>('board')
+const rightTags = computed(() =>
+  active.value
+    ? ([
+        { key: 'overview', label: '收益概览' },
+        { key: 'plans', label: '计划卡' },
+        { key: 'backtest', label: '测试收益' },
+        { key: 'paper', label: '模拟盘' },
+        { key: 'evolution', label: '自进化' },
+      ] as const)
+    : ([
+        { key: 'board', label: '策略列表' },
+        { key: 'plans', label: '计划卡' },
+      ] as const),
+)
 const planFilter = ref<'ALL' | 'ENTRY' | 'ADD'>('ALL')
 
 /* 新建 / 编辑自定义策略走全站同一个编辑器（因子权重 · 条件 · 排序），
@@ -101,36 +118,6 @@ const ordered = computed<LabStrategyRow[]>(() => {
 const active = computed<LabStrategyRow | null>(
   () => strategies.value.find((s) => s.id === activeId.value) ?? null,
 )
-
-/* 择时状态。打板不设大盘闸（market_ma=0），波段跌破半年线就停手，所以不能
- * 随便取第一条——优先展示「还在做」的那条：用户想知道的不是谁停手了，
- * 而是现在有没有在做。停手的条数放进 hint 里，不藏着。 */
-const regime = computed(() => {
-  const rows = strategies.value
-    .map((s) => s.paper?.regime)
-    .filter((r): r is NonNullable<typeof r> => !!r)
-  if (!rows.length) return null
-  return rows.find((r) => (r.scale ?? (r.open_new ? 1 : 0)) > 0) ?? rows[0]
-})
-
-/** 弱市里被停掉的策略条数。只在弱势时才有意义 */
-const regimeStopped = computed(
-  () =>
-    strategies.value.filter((s) => {
-      const r = s.paper?.regime
-      return !!r && !r.open_new && (r.scale ?? 0) <= 0
-    }).length,
-)
-
-const regimeHint = computed(() => {
-  const r = regime.value
-  if (!r) return ''
-  if (r.open_new) return '正常开新仓，已持仓按止损止盈走完'
-  return '波段弱市停手，打板照常出手'
-    + (regimeStopped.value ? `；当前 ${regimeStopped.value} 条策略停手` : '')
-})
-
-const activeRegime = computed(() => active.value?.paper?.regime ?? null)
 
 const allPlans = computed<LabPlanCard[]>(() => overview.value?.plans ?? [])
 
@@ -201,10 +188,10 @@ async function refresh() {
   if (activeId.value) await loadDetail(activeId.value)
 }
 
-async function tick(force = false) {
-  busy.value = 'tick'
+async function tick(id?: string, force = false) {
+  busy.value = id ? `tick:${id}` : 'tick'
   try {
-    const res = await api.labTick({ force })
+    const res = await api.labTick({ strategy: id, force })
     const results = Object.values(res.results ?? {}) as Array<Record<string, unknown>>
     const moved = results.filter((r) => r && r.skipped === false).length
     const trades = results.reduce(
@@ -216,7 +203,15 @@ async function tick(force = false) {
         ),
       0,
     )
-    ElMessage.success(moved ? `已推进 ${moved} 个账户 · ${trades} 笔动作` : '今天已经推进过了')
+    ElMessage.success(
+      id
+        ? moved
+          ? '模拟盘已推进'
+          : '今天已经推进过了'
+        : moved
+          ? `已推进 ${moved} 个账户 · ${trades} 笔动作`
+          : '今天已经推进过了',
+    )
     await refresh()
   } finally {
     busy.value = ''
@@ -444,6 +439,10 @@ function px(value: number | null | undefined): string {
 
 function navValues(row: LabStrategyRow | null): number[] {
   return (row?.backtest?.equity ?? []).map((e) => e.value)
+}
+
+function openStock(code: string) {
+  router.push({ name: 'market', query: { code } })
 }
 
 /** 净值曲线归一到 100，和沪深300 同轴对比；否则一边 100 万一边 100 点没法看 */
@@ -840,59 +839,45 @@ onBeforeUnmount(stopPoll)
            同一批数字散在两处，对账要在页面上来回搬眼睛。 -->
       <section class="main">
         <section class="panel lab-main">
-          <div class="panel-head wrap">
-            <div v-if="!active" class="panel-title">
-              策略一览
-              <span class="panel-sub">点任意一行看它的计划卡、测试收益与进化</span>
-            </div>
-            <div v-else class="mh-left">
-              <div class="panel-title">
-                {{ active.name }}
-                <span v-if="active.generation" class="chip brand">
-                  已进化 {{ active.generation }} 代
-                </span>
-                <span v-if="active.paper?.is_stale" class="chip warn">待推进</span>
-              </div>
-              <p class="mh-desc">{{ active.desc || '用户自定义策略' }}</p>
+          <div v-if="active" class="panel-head wrap">
+            <div class="panel-title">
+              {{ active.name }}
+              <span v-if="active.generation" class="chip brand">
+                已进化 {{ active.generation }} 代
+              </span>
+              <span v-if="active.paper?.is_stale" class="chip warn">待推进</span>
             </div>
 
             <div class="head-tools">
-              <template v-if="!active">
-                <el-button size="small" :loading="busy === 'tick'" @click="tick()">
-                  推进模拟盘
-                </el-button>
-                <el-select v-model="btDays" size="small" style="width: 76px" title="全部回测用的区间">
-                  <el-option
-                    v-for="o in DAY_OPTIONS"
-                    :key="o.value"
-                    :value="o.value"
-                    :label="o.label"
-                  />
-                </el-select>
-                <el-button size="small" :disabled="batch.running" @click="runAllBacktests">
-                  全部回测
-                </el-button>
-                <el-button size="small" text @click="resetPaper()">清空模拟盘</el-button>
-              </template>
-              <template v-else>
-                <el-button size="small" :loading="busy === active.id" @click="runBacktest(active.id)">
-                  回测
-                </el-button>
-                <el-button size="small" :disabled="!!evo?.running" @click="startEvolve(active.id)">
-                  进化
-                </el-button>
-                <el-button size="small" @click="openEdit(active)">编辑</el-button>
-                <el-button v-if="!active.builtin" size="small" @click="removeStrategy(active)">
-                  删除
-                </el-button>
-                <el-button size="small" text @click="resetPaper(active.id)">清空模拟盘</el-button>
-              </template>
+              <el-button size="small" :loading="busy === active.id" @click="runBacktest(active.id)">
+                回测
+              </el-button>
+              <el-button size="small" :disabled="!!evo?.running" @click="startEvolve(active.id)">
+                进化
+              </el-button>
+              <el-button size="small" @click="openEdit(active)">编辑</el-button>
+              <el-button v-if="!active.builtin" size="small" @click="removeStrategy(active)">
+                删除
+              </el-button>
+              <el-button size="small" text @click="resetPaper(active.id)">清空模拟盘</el-button>
             </div>
           </div>
 
           <div class="panel-body">
-            <template v-if="active">
-              <div class="run-cfg">
+            <div class="tag-bar">
+              <div class="tag-btns">
+                <el-tag
+                  v-for="t in rightTags"
+                  :key="t.key"
+                  :type="rightTab === t.key ? 'primary' : 'info'"
+                  :effect="rightTab === t.key ? 'dark' : 'plain'"
+                  class="tag-btn"
+                  @click="rightTab = t.key"
+                >
+                  {{ t.label }}
+                </el-tag>
+              </div>
+              <div v-if="active" class="run-cfg">
                 <span class="rc-k">回测区间</span>
                 <el-select v-model="btDays" size="small" style="width: 76px">
                   <el-option
@@ -916,146 +901,150 @@ onBeforeUnmount(stopPoll)
                   <el-option :value="12" label="12" />
                 </el-select>
                 <span class="rc-k">代</span>
-                <span class="rc-note num">
-                  {{ evoForm.population * evoForm.generations }} 次回测 · 搜完只给结论，不自动改参数
-                </span>
               </div>
-            </template>
+            </div>
+            <div class="tag-content">
+              <template v-if="active">
+                <div v-if="rightTab === 'overview'">
+                  <div class="dt-strip mh-strip">
+                    <div>
+                      <span class="k">区间收益</span>
+                      <b class="num" :class="toneOf(active.backtest?.metrics.total_return)">
+                        {{ active.backtest ? pct(active.backtest.metrics.total_return) : '—' }}
+                      </b>
+                    </div>
+                    <div>
+                      <span class="k">年化</span>
+                      <b class="num" :class="toneOf(active.backtest?.metrics.annual_return)">
+                        {{ active.backtest ? pct(active.backtest.metrics.annual_return) : '—' }}
+                      </b>
+                    </div>
+                    <div>
+                      <span class="k">最大回撤</span>
+                      <b class="num down">
+                        {{ active.backtest ? pct(active.backtest.metrics.max_drawdown) : '—' }}
+                      </b>
+                    </div>
+                    <div>
+                      <span class="k">卡玛</span>
+                      <b class="num" :class="toneOf(active.backtest?.metrics.calmar)">
+                        {{ active.backtest ? active.backtest.metrics.calmar : '—' }}
+                      </b>
+                    </div>
+                    <div>
+                      <span class="k">回测胜率</span>
+                      <b class="num">
+                        {{ active.backtest ? `${active.backtest.metrics.win_rate}%` : '—' }}
+                      </b>
+                    </div>
+                    <div>
+                      <span class="k">模拟盘净值</span>
+                      <b class="num">{{ active.paper ? fmtMoney(active.paper.summary.nav) : '未启动' }}</b>
+                    </div>
+                    <div>
+                      <span class="k">累计盈亏</span>
+                      <b class="num" :class="toneOf(active.paper?.summary.pnl)">
+                        {{ active.paper ? wan(active.paper.summary.pnl) : '—' }}
+                      </b>
+                    </div>
+                  </div>
+                  <p class="ov-note">
+                    区间收益、年化、回撤、卡玛、胜率来自回测；模拟盘净值与累计盈亏来自纸面账户，两者互不影响。
+                  </p>
+                </div>
+              </template>
 
-            <el-tabs v-model="rightTab" class="lab-tabs">
-              <el-tab-pane v-if="active" label="收益概览" name="overview">
-                <div class="dt-strip mh-strip">
-                  <div>
-                    <span class="k">区间收益</span>
-                    <b class="num" :class="toneOf(active.backtest?.metrics.total_return)">
-                      {{ active.backtest ? pct(active.backtest.metrics.total_return) : '—' }}
-                    </b>
-                  </div>
-                  <div>
-                    <span class="k">年化</span>
-                    <b class="num" :class="toneOf(active.backtest?.metrics.annual_return)">
-                      {{ active.backtest ? pct(active.backtest.metrics.annual_return) : '—' }}
-                    </b>
-                  </div>
-                  <div>
-                    <span class="k">最大回撤</span>
-                    <b class="num down">
-                      {{ active.backtest ? pct(active.backtest.metrics.max_drawdown) : '—' }}
-                    </b>
-                  </div>
-                  <div>
-                    <span class="k">卡玛</span>
-                    <b class="num" :class="toneOf(active.backtest?.metrics.calmar)">
-                      {{ active.backtest ? active.backtest.metrics.calmar : '—' }}
-                    </b>
-                  </div>
-                  <div>
-                    <span class="k">回测胜率</span>
-                    <b class="num">
-                      {{ active.backtest ? `${active.backtest.metrics.win_rate}%` : '—' }}
-                    </b>
-                  </div>
-                  <div>
-                    <span class="k">模拟盘净值</span>
-                    <b class="num">{{ active.paper ? fmtMoney(active.paper.summary.nav) : '未启动' }}</b>
-                  </div>
-                  <div>
-                    <span class="k">累计盈亏</span>
-                    <b class="num" :class="toneOf(active.paper?.summary.pnl)">
-                      {{ active.paper ? wan(active.paper.summary.pnl) : '—' }}
-                    </b>
-                  </div>
-                </div>
-                <div v-if="activeRegime" class="regime-line">
-                  <span
-                    class="chip"
-                    :class="activeRegime.open_new ? 'brand' : ((activeRegime.scale ?? 0) > 0 ? 'warn' : 'flat')"
+              <template v-if="!active">
+                <div v-if="rightTab === 'board'">
+                  <div class="scards">
+                  <article
+                    v-for="s in ordered"
+                    :key="s.id"
+                    class="scard"
+                    @click="activeId = s.id"
                   >
-                    {{ activeRegime.label }}
-                  </span>
-                  <span class="num">{{ activeRegime.detail }}</span>
-                </div>
-                <p class="ov-note">
-                  区间收益、年化、回撤、卡玛、胜率来自回测；模拟盘净值与累计盈亏来自纸面账户，两者互不影响。
-                </p>
-              </el-tab-pane>
-
-              <el-tab-pane v-if="!active" label="策略一览" name="board">
-                <div v-if="regime" class="regime-line">
-                  <span
-                    class="chip"
-                    :class="regime.open_new ? 'brand' : ((regime.scale ?? 0) > 0 ? 'warn' : 'flat')"
-                  >
-                    {{ regime.label }}
-                  </span>
-                  <span class="num">{{ regime.detail }}</span>
-                  <span class="muted">{{ regimeHint }}</span>
-                </div>
-                <table class="vtable">
-                  <thead>
-                    <tr>
-                      <th>策略</th>
-                      <th class="ta-r">区间收益</th>
-                      <th class="ta-r">年化</th>
-                      <th class="ta-r">最大回撤</th>
-                      <th class="ta-r">卡玛</th>
-                      <th class="ta-r">胜率</th>
-                      <th class="ta-r">模拟盘</th>
-                      <th class="ta-r">持仓</th>
-                      <th>曲线</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr
-                      v-for="s in ordered"
-                      :key="s.id"
-                      class="vrow"
-                      @click="activeId = s.id"
-                    >
-                      <td>
-                        <div class="v-name">
-                          {{ s.name }}
-                          <span v-if="s.generation" class="chip brand">{{ s.generation }} 代</span>
-                        </div>
-                        <div class="p-code">{{ s.desc || '用户自定义策略' }}</div>
-                      </td>
-                      <td class="ta-r num" :class="toneOf(s.backtest?.metrics.total_return)">
-                        {{ s.backtest ? pct(s.backtest.metrics.total_return) : '—' }}
-                      </td>
-                      <td class="ta-r num" :class="toneOf(s.backtest?.metrics.annual_return)">
-                        {{ s.backtest ? pct(s.backtest.metrics.annual_return) : '—' }}
-                      </td>
-                      <td class="ta-r num down">
-                        {{ s.backtest ? pct(s.backtest.metrics.max_drawdown) : '—' }}
-                      </td>
-                      <td class="ta-r num" :class="toneOf(s.backtest?.metrics.calmar)">
-                        {{ s.backtest ? s.backtest.metrics.calmar : '—' }}
-                      </td>
-                      <td class="ta-r num">
-                        {{ s.backtest ? `${s.backtest.metrics.win_rate}%` : '—' }}
-                      </td>
-                      <td class="ta-r num" :class="toneOf(s.paper?.summary.pnl)">
-                        {{ s.paper ? fmtMoney(s.paper.summary.nav) : '—' }}
-                      </td>
-                      <td class="ta-r num">
-                        {{ s.paper ? s.paper.summary.holdings_count : '—' }}
-                      </td>
-                      <td class="vcurve">
+                    <header class="scard-head">
+                      <div class="scard-title">
+                        <span class="scard-name">{{ s.name }}</span>
+                        <span v-if="s.generation" class="chip brand">{{ s.generation }} 代</span>
+                        <span v-if="s.paper?.is_stale" class="chip warn">待推进</span>
+                      </div>
+                      <div class="scard-curve" @click.stop>
                         <Sparkline
                           v-if="s.backtest?.available"
                           :values="navValues(s)"
                           :tone="toneOf(s.backtest.metrics.total_return)"
-                          :height="26"
+                          :height="28"
                         />
-                        <span v-else class="muted">—</span>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
+                      </div>
+                    </header>
+                    <p class="scard-desc">{{ s.desc || '用户自定义策略' }}</p>
+                    <div class="scard-metrics">
+                      <div>
+                        <span class="k">区间收益</span>
+                        <b class="num" :class="toneOf(s.backtest?.metrics.total_return)">
+                          {{ s.backtest ? pct(s.backtest.metrics.total_return) : '—' }}
+                        </b>
+                      </div>
+                      <div>
+                        <span class="k">年化</span>
+                        <b class="num" :class="toneOf(s.backtest?.metrics.annual_return)">
+                          {{ s.backtest ? pct(s.backtest.metrics.annual_return) : '—' }}
+                        </b>
+                      </div>
+                      <div>
+                        <span class="k">最大回撤</span>
+                        <b class="num down">
+                          {{ s.backtest ? pct(s.backtest.metrics.max_drawdown) : '—' }}
+                        </b>
+                      </div>
+                      <div>
+                        <span class="k">卡玛</span>
+                        <b class="num" :class="toneOf(s.backtest?.metrics.calmar)">
+                          {{ s.backtest ? s.backtest.metrics.calmar : '—' }}
+                        </b>
+                      </div>
+                      <div>
+                        <span class="k">胜率</span>
+                        <b class="num">
+                          {{ s.backtest ? `${s.backtest.metrics.win_rate}%` : '—' }}
+                        </b>
+                      </div>
+                      <div>
+                        <span class="k">模拟盘</span>
+                        <b class="num" :class="toneOf(s.paper?.summary.pnl)">
+                          {{ s.paper ? fmtMoney(s.paper.summary.nav) : '未启动' }}
+                        </b>
+                      </div>
+                    </div>
+                    <footer class="scard-ops" @click.stop>
+                      <el-button
+                        size="small"
+                        :loading="busy === s.id"
+                        @click="runBacktest(s.id)"
+                      >
+                        回测
+                      </el-button>
+                      <el-button
+                        size="small"
+                        :loading="busy === `tick:${s.id}`"
+                        @click="tick(s.id)"
+                      >
+                        {{ s.paper ? '推进模拟盘' : '启动模拟盘' }}
+                      </el-button>
+                      <el-button size="small" text @click="resetPaper(s.id)">
+                        清空模拟盘
+                      </el-button>
+                      <el-button size="small" text type="primary" @click="activeId = s.id">
+                        详情
+                      </el-button>
+                    </footer>
+                  </article>
+                  </div>
+                </div>
+              </template>
 
-              </el-tab-pane>
-
-              <el-tab-pane label="计划卡" name="plans">
+              <div v-if="rightTab === 'plans'">
                 <div class="plans-bar">
                   <span>
                     今日计划卡 · {{ active ? active.name : '全策略' }}
@@ -1076,82 +1065,96 @@ onBeforeUnmount(stopPoll)
                         基于 {{ g.last_run }} 收盘生成
                       </span>
                     </header>
-                    <table class="ptable">
-                      <thead>
-                        <tr>
-                          <th>标的</th>
-                          <th>类型</th>
-                          <th>买点</th>
-                          <th>现价</th>
-                          <th>委托状态</th>
-                          <th>距止损</th>
-                          <th>止损</th>
-                          <th>TP1 / TP2</th>
-                          <th>置信</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr v-for="p in g.items" :key="p.plan_id" class="prow">
-                          <td>
-                            <div class="p-name">
-                              {{ p.name }}
-                              <span v-if="(planOverlap[p.code] ?? 0) > 1" class="chip brand x2">
-                                {{ planOverlap[p.code] }} 策略共选
-                              </span>
-                            </div>
-                            <div class="p-code num">{{ p.code }} · {{ p.industry }}</div>
-                          </td>
-                          <td>
+                    <div class="pcards">
+                      <article v-for="p in g.items" :key="p.plan_id" class="pcard">
+                        <header class="pcard-head">
+                          <button
+                            type="button"
+                            class="pcard-stock"
+                            :title="`查看 ${p.name} 行情详情`"
+                            @click="openStock(p.code)"
+                          >
+                            <span class="pcard-name">{{ p.name }}</span>
+                            <span class="pcard-code num">{{ p.code }}</span>
+                          </button>
+                          <div class="pcard-tags">
                             <span
                               class="pill"
                               :class="p.signal_type === 'ADD' ? 'holding' : 'triggered'"
                             >
                               {{ p.signal_label }}
                             </span>
-                          </td>
-                          <td
-                            class="num"
-                            :title="
-                              p.entry_rule
-                                ? `次日开盘落在 ${p.entry_rule} 区间才建仓；ATR 区间只用来定止损`
-                                : '建仓区由 ATR(14) 定标尺'
-                            "
-                          >
-                            <template v-if="p.entry_rule">{{ p.entry_rule }}</template>
-                            <template v-else>
-                              {{ px(p.zones.entry.low) }} – {{ px(p.zones.entry.high) }}
-                            </template>
-                          </td>
-                          <td class="num">{{ px(p.live_price ?? p.ref_price) }}</td>
-                          <td
-                            class="c-order"
-                            :title="orderLive(p) ? orderTitle(p) : '未挂单，价格为计划价'"
-                          >
-                            <span class="p-status" :class="planStateTone(p)">
-                              {{ planStateLabel(p) }}
+                            <span v-if="(planOverlap[p.code] ?? 0) > 1" class="chip brand x2">
+                              {{ planOverlap[p.code] }} 策略共选
                             </span>
-                            <span class="p-order num" :class="{ muted: !orderLive(p) }">
-                              {{ orderPx(p) }}{{ orderQty(p) }}
-                            </span>
-                            <span v-if="p.llm?.reason" class="p-llm" :title="p.llm.reason">
-                              模型：{{ p.llm.reason }}
-                            </span>
-                          </td>
-                          <td class="num down">
-                            {{ p.stop_distance_pct == null ? '—' : fmtPct(p.stop_distance_pct) }}
-                          </td>
-                          <td class="num down">{{ px(p.zones.stop.high) }}</td>
-                          <td class="num">
-                            <span class="up">{{ px(p.zones.target[0]?.high) }}</span>
-                            <template v-if="p.zones.target[1]">
-                              <span class="muted"> / </span>
-                              <span class="up">{{ px(p.zones.target[1].high) }}</span>
-                            </template>
-                          </td>
-                          <td class="num">{{ p.confidence }}</td>
-                        </tr>
-                      </tbody>
-                    </table>
+                          </div>
+                        </header>
+                        <div class="pcard-meta muted">
+                          <span>{{ p.industry || '—' }}</span>
+                          <span class="dot">·</span>
+                          <span class="num">现价 {{ px(p.live_price ?? p.ref_price) }}</span>
+                          <span class="dot">·</span>
+                          <span class="num">置信 {{ p.confidence }}</span>
+                        </div>
+                        <div class="pcard-metrics">
+                          <div>
+                            <span class="k">买点</span>
+                            <b
+                              class="num"
+                              :title="
+                                p.entry_rule
+                                  ? `次日开盘落在 ${p.entry_rule} 区间才建仓；ATR 区间只用来定止损`
+                                  : '建仓区由 ATR(14) 定标尺'
+                              "
+                            >
+                              <template v-if="p.entry_rule">{{ p.entry_rule }}</template>
+                              <template v-else>
+                                {{ px(p.zones.entry.low) }} – {{ px(p.zones.entry.high) }}
+                              </template>
+                            </b>
+                          </div>
+                          <div>
+                            <span class="k">止损</span>
+                            <b class="num down">{{ px(p.zones.stop.high) }}</b>
+                          </div>
+                          <div>
+                            <span class="k">距止损</span>
+                            <b class="num down">
+                              {{ p.stop_distance_pct == null ? '—' : fmtPct(p.stop_distance_pct) }}
+                            </b>
+                          </div>
+                          <div>
+                            <span class="k">TP1 / TP2</span>
+                            <b class="num">
+                              <span class="up">{{ px(p.zones.target[0]?.high) }}</span>
+                              <template v-if="p.zones.target[1]">
+                                <span class="muted"> / </span>
+                                <span class="up">{{ px(p.zones.target[1].high) }}</span>
+                              </template>
+                            </b>
+                          </div>
+                        </div>
+                        <div
+                          class="pcard-order"
+                          :title="orderLive(p) ? orderTitle(p) : '未挂单，价格为计划价'"
+                        >
+                          <span class="p-status" :class="planStateTone(p)">
+                            {{ planStateLabel(p) }}
+                          </span>
+                          <span class="p-order num" :class="{ muted: !orderLive(p) }">
+                            {{ orderPx(p) }}{{ orderQty(p) }}
+                          </span>
+                        </div>
+                        <p v-if="p.llm?.reason" class="p-llm" :title="p.llm.reason">
+                          模型：{{ p.llm.reason }}
+                        </p>
+                        <footer class="pcard-foot">
+                          <el-button size="small" text type="primary" @click="openStock(p.code)">
+                            查看行情
+                          </el-button>
+                        </footer>
+                      </article>
+                    </div>
                   </section>
                 </div>
                 <div v-else class="empty">暂无计划卡</div>
@@ -1160,11 +1163,11 @@ onBeforeUnmount(stopPoll)
                     共 {{ plans.length }} 张 · {{ planGroups.length }} 条策略
                   </span>
                 </div>
+              </div>
 
-              </el-tab-pane>
-
-              <el-tab-pane v-if="active" label="测试收益" name="backtest">
-                <template v-if="detail && detail.id === active?.id">
+              <template v-if="active">
+                <div v-if="rightTab === 'backtest'">
+                  <template v-if="detail && detail.id === active?.id">
                   <div v-if="detail.backtest?.available" class="dt-body">
 
                     <div class="block-title">
@@ -1328,10 +1331,10 @@ onBeforeUnmount(stopPoll)
 
                 </template>
                 <div v-else class="empty">正在加载这条策略的历史数据…</div>
-              </el-tab-pane>
+                </div>
 
-              <el-tab-pane v-if="active" label="模拟盘" name="paper">
-                <template v-if="detail && detail.id === active?.id">
+                <div v-if="rightTab === 'paper'">
+                  <template v-if="detail && detail.id === active?.id">
                   <div v-if="detail.paper" class="dt-body">
                     <div class="dt-strip">
                       <div>
@@ -1475,10 +1478,10 @@ onBeforeUnmount(stopPoll)
 
                 </template>
                 <div v-else class="empty">正在加载…</div>
-              </el-tab-pane>
+                </div>
 
-              <el-tab-pane v-if="active" label="自进化" name="evolution">
-                <template v-if="detail && detail.id === active?.id">
+                <div v-if="rightTab === 'evolution'">
+                  <template v-if="detail && detail.id === active?.id">
                   <div v-if="detail.evolution" class="dt-body">
                     <div class="dt-strip">
                       <div>
@@ -1720,8 +1723,9 @@ onBeforeUnmount(stopPoll)
 
                 </template>
                 <div v-else class="empty">正在加载…</div>
-              </el-tab-pane>
-            </el-tabs>
+                </div>
+              </template>
+            </div>
           </div>
         </section>
       </section>
@@ -1744,27 +1748,6 @@ onBeforeUnmount(stopPoll)
   gap: 16px;
   flex: 1;
   min-height: 0;
-}
-
-/* ---------------------------------------------------------------- 择时条 */
-/* 细一行，不抢计划卡的注意力，但要让人一眼看到「今天为什么不开仓」。
-   直接挂在 `.panel` 下面（策略一览）时要自己补边距，否则贴着卡片边缘。 */
-.panel > .regime-line {
-  margin: 10px 16px 0;
-}
-
-.regime-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin-top: 10px;
-  padding: 7px 12px;
-  border-left: 2px solid var(--af-border-strong);
-  border-radius: var(--af-radius-sm);
-  background: var(--af-surface-2);
-  font-size: 12px;
-  color: var(--af-ink-2);
 }
 
 /* ---------------------------------------------------------------- 进度 */
@@ -1806,17 +1789,33 @@ onBeforeUnmount(stopPoll)
   overflow: visible;
 }
 
-.lab-tabs :deep(.el-tabs__header) {
+.tag-bar {
   position: sticky;
   top: 0;
   z-index: 3;
-  margin-bottom: 12px;
-  padding-top: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 4px 0;
   background: var(--af-surface);
 }
 
-/* Element 给内容区默认 overflow:hidden，会把计划卡的分组吸顶捏死 */
-.lab-tabs :deep(.el-tabs__content) {
+.tag-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tag-btn {
+  cursor: pointer;
+  user-select: none;
+}
+
+.tag-content {
   overflow: visible;
 }
 
@@ -1833,26 +1832,22 @@ onBeforeUnmount(stopPoll)
   margin-left: auto;
 }
 
-/* ---------------------------------------------------------------- 计划卡表 */
-/* 右栏本身已经在滚，这里不再限高：再套一层滚动区，滚轮要先滚到底才能继续往下，
-   分组吸顶也就没了参照。 */
+/* ---------------------------------------------------------------- 计划卡 */
 .pgroup + .pgroup {
-  border-top: 5px solid var(--af-surface-3);
+  margin-top: 14px;
 }
 
-/* 分组头不再自己吸顶：页签条已经吸在卡片顶边，两条一起吸会叠成一摞 */
 .pg-row {
   display: flex;
   align-items: center;
   gap: 7px;
   flex-wrap: wrap;
-  padding: 8px 12px;
-  background: var(--af-surface-2);
-  border-bottom: 1px solid var(--af-border);
+  margin-bottom: 8px;
+  padding: 0 2px;
 }
 
 .pg-name {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 660;
 }
 
@@ -1861,57 +1856,111 @@ onBeforeUnmount(stopPoll)
   font-size: 10.5px;
 }
 
-.ptable {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12px;
+.pcards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 10px;
 }
 
-/* 表头与单元格一律居中：这张表九列、全是数字，左右混排时眼睛要来回找基准线，
- * 统一居中后每列都自成一条中轴，扫读比左对齐快。
- * 注意优先级——`.ptable th`（0,1,1）要压过旧的 `.ta-r`（0,1,0），
- * 所以这里直接写在 `.ptable th/td` 上，模板里也不再挂 `ta-r`。 */
-.ptable th {
-  text-align: center;
-  font-size: 11px;
-  font-weight: 550;
-  letter-spacing: 0.02em;
-  color: var(--af-ink-3);
-  background: var(--af-surface-2);
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--af-border);
-  white-space: nowrap;
-}
-
-.ptable td {
-  text-align: center;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--af-border);
-  vertical-align: middle;
-}
-
-.prow:last-child td {
-  border-bottom: 0;
-}
-
-.prow:hover td {
-  background: var(--af-surface-2);
-}
-
-.p-name {
+.pcard {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  font-weight: 600;
-  white-space: nowrap;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--af-border-strong);
+  border-radius: 10px;
+  background: var(--af-surface);
 }
 
-.p-code {
+.pcard-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pcard-stock {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pcard-stock:hover .pcard-name {
+  color: var(--af-brand);
+}
+
+.pcard-name {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--af-ink);
+  transition: color 0.12s ease;
+}
+
+.pcard-code {
+  font-size: 11px;
+  color: var(--af-ink-3);
+}
+
+.pcard-tags {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.pcard-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.pcard-meta .dot {
+  color: var(--af-ink-4);
+}
+
+.pcard-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--af-border);
+  border-bottom: 1px solid var(--af-border);
+}
+
+.pcard-metrics > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pcard-metrics .k {
   font-size: 10.5px;
   color: var(--af-ink-3);
-  margin-top: 1px;
-  text-align: center;
+}
+
+.pcard-metrics b {
+  font-size: 12.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pcard-order {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  line-height: 1.4;
 }
 
 .x2 {
@@ -1926,24 +1975,14 @@ onBeforeUnmount(stopPoll)
   white-space: nowrap;
 }
 
-/* 委托列两行：状态在上、委托价在下。挤成一行的话「待明日开盘成交」会把列撑到
- * 150px 以上，其余八列全被压窄；分行后状态与价格各占一行，列宽跟着价格走。 */
-.c-order {
-  white-space: nowrap;
-  line-height: 1.45;
-}
-
 .p-order {
-  display: block;
   font-size: 10.5px;
   color: var(--af-ink-2);
 }
 
-/* 模型否决的理由：一行灰字，长了就截断，悬停看全文。
-   它比状态列更值得读——状态只说「没挂单」，理由才说清是哪条教训。 */
 .p-llm {
-  display: block;
-  max-width: 210px;
+  margin: 0;
+  max-width: 100%;
   font-size: 10.5px;
   line-height: 1.4;
   color: var(--af-ink-2);
@@ -1951,6 +1990,11 @@ onBeforeUnmount(stopPoll)
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.pcard-foot {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .p-status.up {
@@ -1985,6 +2029,12 @@ onBeforeUnmount(stopPoll)
 
 .pl-note {
   margin-left: auto;
+}
+
+.p-code {
+  font-size: 10.5px;
+  color: var(--af-ink-3);
+  margin-top: 1px;
 }
 
 .empty {
@@ -2504,31 +2554,62 @@ onBeforeUnmount(stopPoll)
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 6px;
 }
 
 .sitem {
   position: relative;
   display: flex;
-  align-items: flex-start;
-  gap: 5px;
-  padding: 7px 8px;
-  border: 1px solid transparent;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--af-border-strong);
   border-radius: 8px;
+  background: var(--af-surface);
   cursor: pointer;
 }
 
 .sitem:hover {
+  border-color: var(--af-brand);
   background: var(--af-surface-2);
 }
 
 .sitem.active {
   border-color: var(--af-brand);
-  background: var(--af-brand-soft);
+  background: var(--af-brand);
+  color: #fff;
+}
+
+.sitem.active .si-name,
+.sitem.active .si-meta,
+.sitem.active .si-meta .dot,
+.sitem.active .muted,
+.sitem.active .up,
+.sitem.active .down,
+.sitem.active .flat {
+  color: #fff;
+}
+
+.sitem.active .si-grab {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.sitem.active .si-op {
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.sitem.active .si-op:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+}
+
+.sitem.active .chip.brand {
+  background: rgba(255, 255, 255, 0.2);
+  color: #fff;
 }
 
 .sitem.sall {
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 
 .sitem.dragging {
@@ -2542,8 +2623,12 @@ onBeforeUnmount(stopPoll)
 
 .si-grab {
   flex: none;
-  font-size: 11px;
-  line-height: 1.6;
+  width: 14px;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  line-height: 1;
+  letter-spacing: -1px;
   color: var(--af-ink-3);
   cursor: grab;
   user-select: none;
@@ -2632,18 +2717,13 @@ onBeforeUnmount(stopPoll)
 }
 
 /* ---------------------------------------------------------------- 运行参数 */
-/* 回测区间与进化规模跟着「这条策略」走：换一条策略就是换一套参数，
-   挂在左栏等于让三条策略共用一份配置。 */
+/* 回测区间与进化规模挂在页签行右侧：换策略即换参数，不另占一行。 */
 .run-cfg {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  margin-bottom: 12px;
-  padding: 7px 10px;
-  border: 1px solid var(--af-border);
-  border-radius: var(--af-radius-sm);
-  background: var(--af-surface-2);
+  margin-left: auto;
   font-size: 11.5px;
 }
 
@@ -2661,12 +2741,6 @@ onBeforeUnmount(stopPoll)
   height: 12px;
   margin: 0 4px;
   background: var(--af-border-strong);
-}
-
-.rc-note {
-  margin-left: auto;
-  color: var(--af-ink-4);
-  font-size: 11px;
 }
 
 .main {
@@ -2690,14 +2764,10 @@ onBeforeUnmount(stopPoll)
   flex: 1 0 auto;
 }
 
-.mh-left {
-  min-width: 0;
-}
-
-.mh-desc {
-  margin: 3px 0 0;
-  font-size: 11.5px;
-  color: var(--af-ink-3);
+/* 单策略头：名称贴左缘，不跟 body 多出一截右缩进 */
+.lab-main > .panel-head {
+  padding-left: 12px;
+  padding-right: 12px;
 }
 
 /* 收益概览七格：这一页的全部内容就是这些数，所以比页签外的紧凑版留白更大 */
@@ -2720,52 +2790,94 @@ onBeforeUnmount(stopPoll)
   color: var(--af-ink-4);
 }
 
-/* ---------------------------------------------------------------- 一览表 */
-.vtable {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12px;
+/* ---------------------------------------------------------------- 策略卡片 */
+.scards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 12px;
 }
 
-.vtable th {
-  padding: 7px 10px;
-  text-align: left;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--af-ink-3);
-  white-space: nowrap;
-  border-bottom: 1px solid var(--af-border);
-}
-
-.vtable td {
-  padding: 7px 10px;
-  vertical-align: middle;
-  border-bottom: 1px solid var(--af-border);
-}
-
-/* 「105.23 万」在窄列里会折成两行，数字被拆开最难读 */
-.vtable td.num {
-  white-space: nowrap;
-}
-
-.vrow {
+.scard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--af-border-strong);
+  border-radius: 10px;
+  background: var(--af-surface);
   cursor: pointer;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
-.vrow:hover {
-  background: var(--af-surface-2);
+.scard:hover {
+  border-color: var(--af-brand);
+  box-shadow: var(--af-shadow-1);
 }
 
-.v-name {
+.scard-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.scard-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.scard-name {
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.scard-curve {
+  flex: none;
+  width: 96px;
+}
+
+.scard-desc {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--af-ink-3);
+  line-height: 1.4;
+}
+
+.scard-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 10px;
+  padding: 8px 0;
+  border-top: 1px solid var(--af-border);
+  border-bottom: 1px solid var(--af-border);
+}
+
+.scard-metrics > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.scard-metrics .k {
+  font-size: 10.5px;
+  color: var(--af-ink-3);
+}
+
+.scard-metrics b {
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.scard-ops {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  font-weight: 600;
-}
-
-.vcurve {
-  width: 120px;
 }
 
 @media (max-width: 1439px) {
@@ -2799,9 +2911,9 @@ onBeforeUnmount(stopPoll)
   .si-ops {
     display: none;
   }
-  /* 九列的数字表在手机上压不进 390px：给个下限让它横向滚，别把名字挤成竖排 */
-  .vtable {
-    min-width: 720px;
+  .scards,
+  .pcards {
+    grid-template-columns: minmax(0, 1fr);
   }
   .main {
     height: auto;

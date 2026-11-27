@@ -56,7 +56,7 @@ from alphaforge_api.routers import auth as auth_router        # noqa: E402
 from alphaforge_api.routers import data as data_router        # noqa: E402
 from alphaforge_api.routers import journal as journal_router  # noqa: E402
 from alphaforge_api.routers import lab as lab_router          # noqa: E402
-from alphaforge_api.routers import playbook as playbook_router  # noqa: E402
+from alphaforge_api.routers import strategy_docs as strategy_docs_router  # noqa: E402
 from alphaforge_api.routers import (                          # noqa: E402
     market, overview, portfolio, select, signal, system, watchlist,
 )
@@ -87,7 +87,7 @@ app.add_middleware(
 )
 
 for module in (auth_router, system, market, watchlist, portfolio, select, signal,
-               overview, lab_router, playbook_router, data_router, journal_router):
+               overview, lab_router, strategy_docs_router, data_router, journal_router):
     app.include_router(module.router, prefix=API_PREFIX)
 
 
