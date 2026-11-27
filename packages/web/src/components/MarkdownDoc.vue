@@ -5,8 +5,8 @@
  * 为什么不引 marked / markdown-it
  * ------------------------------
  * 这两个包加起来 40KB+，而经验库的 md 是**我们自己写**的，语法集合是封闭的
- * （标题、列表、表格、引用、加粗、行内代码）。为六种语法引一个通用解析器，
- * 换来的是一堆用不到的扩展和一条新的供应链依赖。
+ * （标题、列表、表格、引用、加粗、行内代码、围栏代码块）。为这几种语法引一个
+ * 通用解析器，换来的是一堆用不到的扩展和一条新的供应链依赖。
  *
  * 不做 v-html 直通：文本里先转义再套标签，日期、股票名里的 `<` `>` 不会
  * 被当成标签吃掉。这一层是渲染，不是消毒——md 来源可信，转义只为不出错。
@@ -22,6 +22,7 @@ type Block =
   | { kind: 'quote'; text: string }
   | { kind: 'hr' }
   | { kind: 'table'; head: string[]; rows: string[][] }
+  | { kind: 'pre'; text: string }
 
 function escape(text: string): string {
   return text
@@ -60,6 +61,18 @@ function parse(text: string): Block[] {
     if (/^---+$/.test(line.trim())) {
       out.push({ kind: 'hr' })
       i += 1
+      continue
+    }
+    // 围栏代码块：流程图 / ASCII 图要按行保留，不能并进段落。
+    if (line.trimStart().startsWith('```')) {
+      const body: string[] = []
+      i += 1
+      while (i < lines.length && !lines[i].trimStart().startsWith('```')) {
+        body.push(lines[i])
+        i += 1
+      }
+      if (i < lines.length) i += 1
+      out.push({ kind: 'pre', text: body.join('\n') })
       continue
     }
     if (line.startsWith('|')) {
@@ -134,6 +147,7 @@ const html = (text: string): string => inline(text)
           </tbody>
         </table>
       </div>
+      <pre v-else-if="b.kind === 'pre'" class="md-pre">{{ b.text }}</pre>
       <p v-else class="md-p" v-html="html(b.text)" />
     </template>
   </div>
@@ -224,6 +238,19 @@ const html = (text: string): string => inline(text)
 
 .md-table tbody tr:hover td {
   background: var(--af-surface-2);
+}
+
+.md-pre {
+  margin: 8px 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  border-radius: var(--af-radius-sm);
+  background: var(--af-surface-2);
+  border: 1px solid var(--af-border);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--af-ink);
+  white-space: pre;
 }
 
 .md :deep(code) {

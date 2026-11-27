@@ -1,11 +1,11 @@
 <script setup lang="ts">
 /**
- * 策略库：每种策略一篇经验 md。
+ * 知识库：每种策略一篇经验 md + 流程说明。
  *
  * 为什么不再渲染 playbook 结构化面板
  * --------------------------------
  * 面板回答「今天怎么跑」；库要回答「试过什么、为何亏、怎么改」。后者是连续
- * 文本，和经验库同一套 MarkdownDoc，人和以后 diff / 对照改参看到的是同一份。
+ * 文本，和 MarkdownDoc 同一套渲染，人和以后 diff / 对照改参看到的是同一份。
  */
 import { onMounted, ref } from 'vue'
 import { api } from '@/api'
@@ -48,8 +48,8 @@ onMounted(loadIndex)
   <div class="docs" v-loading="loading">
     <section class="d-head">
       <div class="d-title">
-        策略库
-        <span class="muted">每种策略一篇经验：提高收益、控制回撤、亏损归因与反思</span>
+        知识库
+        <span class="muted">策略经验与系统流程：提高收益、控制回撤、亏损归因与反思</span>
       </div>
     </section>
 

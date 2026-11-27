@@ -127,7 +127,10 @@ const liveTag = computed(() =>
 )
 
 function openPlan(plan: PlanCard) {
-  router.push({ name: 'signals', query: { plan: plan.plan_id } })
+  // 与策略页同源；带上 strategy 直接落到那条策略的计划卡
+  const query: Record<string, string> = { tab: 'plans' }
+  if (plan.strategy_id) query.strategy = plan.strategy_id
+  router.push({ name: 'lab', query })
 }
 
 /** 全球指数不在这套成分表里，只有 A 股 7 大指数能下钻 */
@@ -288,9 +291,9 @@ function openIndex(code: string) {
           <div class="panel-head">
             <div class="panel-title">
               今日交易计划
-              <span class="panel-sub">{{ data.plan_stats.pending }} 待触发 / {{ data.plan_stats.triggered }} 已进区间</span>
+              <span class="panel-sub">{{ data.plan_stats.pending }} 待成交 / {{ data.plan_stats.triggered }} 已进区间</span>
             </div>
-            <el-button text size="small" @click="router.push('/signals')">
+            <el-button text size="small" @click="router.push({ name: 'lab', query: { tab: 'plans' } })">
               全部 <el-icon><ArrowRight /></el-icon>
             </el-button>
           </div>

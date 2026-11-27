@@ -2,7 +2,7 @@
 /**
  * 选股工作台：三种入口共用一套结果视图。
  *
- * - 多因子：从策略库里选一套存好的权重跑（老路径）
+ * - 多因子：从已存策略列表里选一套权重跑（老路径）
  * - AI 问股：一句话 → 解析成条件 chips → 可删可改 → 跑
  * - 条件筛选：表单式构造条件，不写权重
  *
@@ -33,7 +33,7 @@ import StrategyEditor from '@/components/StrategyEditor.vue'
 type Mode = 'factor' | 'ai' | 'filter'
 
 const MODES: Array<{ key: Mode; label: string; hint: string }> = [
-  { key: 'factor', label: '多因子', hint: '用策略库里的权重打分排序' },
+  { key: 'factor', label: '多因子', hint: '用已存策略的权重打分排序' },
   { key: 'ai', label: 'AI 问股', hint: '用一句话描述选股条件' },
   { key: 'filter', label: '条件筛选', hint: '手工组合筛选条件' },
 ]
@@ -208,7 +208,6 @@ function useExample(text: string) {
   run()
 }
 
-/* ------------------------------------------------------------ 策略库 */
 async function loadStrategies(keep?: string) {
   strategies.value = await api.strategies()
   if (keep && strategies.value.some((s) => s.id === keep)) {
@@ -299,7 +298,7 @@ function pick(c: Candidate) {
 async function makePlan(c: Candidate) {
   planLoading.value = true
   planOpen.value = true
-  // 计划卡只认策略库里的 id；AI/条件模式产生的临时策略统一挂到内置多因子上
+  // 计划卡只认已存策略的 id；AI/条件模式产生的临时策略统一挂到内置多因子上
   const known = strategies.value.some((s) => s.id === result.value?.strategy_id)
   try {
     plan.value = await api.previewPlan({

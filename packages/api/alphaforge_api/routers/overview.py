@@ -5,19 +5,45 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 
 from alphaforge_core.constants import RISK_LIMITS
+from alphaforge_engine import paper
 from alphaforge_engine.portfolio import benchmark_curve
-from alphaforge_engine.signal import active_plans
+from alphaforge_engine.selector import strategy_list
 
 from ..deps import market, ok, portfolio, store
+from ..lab_store import get_lab
 
 router = APIRouter(prefix="/overview", tags=["overview"])
+
+
+def _lab_plans() -> list[dict]:
+    """与 `/lab/plans` 同源：各策略模拟账户当日计划卡，按左栏顺序摊平。
+
+    总览以前走 `signal.active_plans`（选股 Top-N），和策略页不是同一批卡，
+    点进去对不上号。这里直接读 lab 账户，保证首页预览 = 策略页计划卡。
+    """
+    lab = get_lab()
+    accounts = lab.accounts()
+    rows = strategy_list(store().strategies())
+    rank = {sid: i for i, sid in enumerate(store().lab_order())}
+    roster = sorted(rows, key=lambda r: (rank.get(r["id"], len(rank)), rows.index(r)))
+    out: list[dict] = []
+    for item in roster:
+        acc = accounts.get(item["id"])
+        if not acc:
+            continue
+        for p in paper.ensure_order_state(
+            acc.get("plans") or [],
+            acc.get("positions") or [],
+            acc.get("params") or {},
+        ):
+            out.append(p)
+    return out
 
 
 @router.get("")
 def overview(request: Request, days: int = 90):
     engine = market()
     pf = portfolio()
-    nav = pf["summary"]["nav"]
 
     full_curve = pf["equity_curve"]
     base = full_curve[0]["value"] if full_curve else 1
@@ -25,18 +51,14 @@ def overview(request: Request, days: int = 90):
     bench = benchmark_curve(engine, days)
     bench_base = bench[0]["value"] if bench else 1
 
-    # 计划卡与信号页共用同一套生成逻辑：候选来自选股结果，已移除的不再出现
-    # boards：首页这几张卡就是「今天要动手的票」，必须只出能买的板块
-    board = active_plans(engine, nav=nav, holdings=pf["holdings"],
-                         boards=store().profile()["boards"])
-    hidden = {r["plan_id"] for r in store().dismissed_plans()}
-    plans = [p for p in board["items"] if p["plan_id"] not in hidden]
-    pending = [p for p in plans if p["status"] == "PENDING"]
-    triggered = [p for p in plans if p["status"] == "TRIGGERED"]
+    plans = _lab_plans()
+    # 待成交 = 真挂了单；已进区间 = 现价落在建仓区（与策略页口径一致）
+    pending = [p for p in plans if p.get("order_tone") == "brand"]
+    triggered = [p for p in plans if p.get("live_status") == "已进入建仓区"]
+    as_of = engine.trade_date.isoformat() if engine.trade_date else None
 
     flow = engine.sector_flow()
 
-    # 风控告警：单票 / 行业 / 总仓位
     alerts = []
     if pf["holdings"]:
         top = max(pf["holdings"], key=lambda h: h["weight"])
@@ -55,9 +77,11 @@ def overview(request: Request, days: int = 90):
             })
     alerts.append({
         "level": "INFO",
-        "title": "待触发计划卡",
-        "detail": f"{len(pending)} 张待触发 / {len(triggered)} 张已进入区间",
+        "title": "待成交计划卡",
+        "detail": f"{len(pending)} 张待成交 / {len(triggered)} 张已进入区间",
     })
+
+    ranked = sorted(plans, key=lambda p: float(p.get("confidence") or 0), reverse=True)
 
     return ok({
         "market": engine.market_overview(),
@@ -67,19 +91,31 @@ def overview(request: Request, days: int = 90):
             {"date": p["date"], "nav": round(p["value"] / base * 100, 2)}
             for p in curve
         ],
-        "benchmark": [{"date": b["date"], "value": round(b["value"] / bench_base * 100, 2)} for b in bench],
-        "plans": sorted(plans, key=lambda p: p["confidence"], reverse=True)[:4],
-        "plan_source": board["source"],
+        "benchmark": [
+            {"date": b["date"], "value": round(b["value"] / bench_base * 100, 2)}
+            for b in bench
+        ],
+        "plans": ranked[:4],
+        "plan_source": {
+            "strategy_id": "lab",
+            "strategy_name": "策略模拟盘",
+            "as_of": as_of,
+            "universe": "lab",
+            "universe_size": len(plans),
+            "matched_count": len(plans),
+            "top_n": 4,
+            "notice": "来自各策略模拟账户当日计划卡",
+        },
         "plan_stats": {
             "total": len(plans),
             "pending": len(pending),
             "triggered": len(triggered),
-            "dismissed": len(hidden),
+            "dismissed": 0,
         },
         "sector_flow_top": flow[:4],
         "sector_flow_bottom": flow[-2:],
         "industry_alloc": pf["industry_alloc"],
         "holdings": pf["holdings"][:5],
         "alerts": alerts,
-        "trade_date": engine.trade_date.isoformat() if engine.trade_date else None,
+        "trade_date": as_of,
     })

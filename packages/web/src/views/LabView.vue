@@ -15,7 +15,7 @@
  * 回测交给右栏和左栏底部的按钮，跑完就落盘，下次打开直接读。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Delete, Edit } from '@element-plus/icons-vue'
 import { api, type LabStrategyDetail } from '@/api'
@@ -34,6 +34,7 @@ import EquityChart from '@/components/EquityChart.vue'
 import StrategyEditor from '@/components/StrategyEditor.vue'
 
 const router = useRouter()
+const route = useRoute()
 
 const loading = ref(true)
 const overview = ref<LabOverview | null>(null)
@@ -583,13 +584,11 @@ async function copySpec() {
   ElMessage.success('策略定义已复制到剪贴板')
 }
 
-/** 导出成一份 markdown：换机器、给同事看、或者丢进知识库都够用。 */
-function exportSpec() {
+/** 把进化产物追加进知识库对应 md，不再只本地下载。 */
+async function exportSpec() {
   const d = detail.value!
   const ev = d.evolution!
-  const md = [
-    `# ${d.name} · 进化产物`,
-    '',
+  const body = [
     `- 代号：${d.id}　已采纳代次：第 ${d.paper?.generation ?? 0} 代`,
     `- 得分：${ev.best.score}（起点 ${ev.baseline.score}）`,
     `- 搜索：${ev.config.population} 个基因组 × ${ev.config.generations} 代 = ${ev.config.evaluations} 次回测，样本 ${ev.config.days} 个交易日`,
@@ -597,35 +596,30 @@ function exportSpec() {
       ? `- 样本外：${ev.holdout.start} → ${ev.holdout.end}（${ev.holdout.days} 个交易日）得分差 ${ev.holdout.edge >= 0 ? '+' : ''}${ev.holdout.edge.toFixed(4)}`
       : '',
     '',
-    '## 结构参数',
+    '结构参数',
     '',
     '| 参数 | 值 |',
     '| --- | --- |',
     ...specRows.value.map((r) => `| ${r.label} | ${r.value} |`),
     '',
-    '## 因子权重',
+    '因子权重',
     '',
     '| 因子 | 权重 |',
     '| --- | --- |',
     ...specWeights.value.map((r) => `| ${r.label} | ${r.value} |`),
     '',
-    '## 选股条件',
+    '选股条件',
     '',
     '| 因子 | 关系 | 阈值 |',
     '| --- | --- | --- |',
     ...specFilters.value.map((f) => `| ${f.label} | ${f.op} | ${f.value} |`),
     '',
-    '## 说明',
+    '说明',
     '',
     ...ev.notes.map((n) => `- ${n}`),
-    '',
-  ].join('\n')
-  const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' })
-  const a = document.createElement('a')
-  a.href = URL.createObjectURL(blob)
-  a.download = `${d.id}-evolved-${ev.config.days}d.md`
-  a.click()
-  URL.revokeObjectURL(a.href)
+  ].filter((line, i, arr) => !(line === '' && arr[i - 1] === '')).join('\n')
+  const got = await api.appendStrategyDoc(d.id, '进化产物', body)
+  ElMessage.success(`已写入知识库 ${got.path}`)
 }
 
 // 样本外结论分三档。样本外只跑一次，分差 0.05 就是噪声，
@@ -698,6 +692,18 @@ const orderTitle = (p: LabPlanCard): string => {
   return '次日开盘市价成交'
 }
 
+function applyRouteQuery() {
+  const strategy = typeof route.query.strategy === 'string' ? route.query.strategy : ''
+  const tab = typeof route.query.tab === 'string' ? route.query.tab : ''
+  if (strategy) activeId.value = strategy
+  const allowed = activeId.value
+    ? ['overview', 'plans', 'backtest', 'paper', 'evolution']
+    : ['board', 'plans']
+  if (allowed.includes(tab)) {
+    rightTab.value = tab as typeof rightTab.value
+  }
+}
+
 onMounted(async () => {
   try {
     fields.value = await api.fields()
@@ -708,6 +714,7 @@ onMounted(async () => {
     await bootstrap()
     evo.value = await api.labEvolveStatus()
     if (evo.value?.running) beginPoll()
+    applyRouteQuery()
   } catch {
     ElMessage.error('实验室数据加载失败')
   } finally {
@@ -1700,7 +1707,7 @@ onBeforeUnmount(stopPoll)
 
                         <div class="spec-foot">
                           <el-button size="small" plain @click="copySpec">复制定义 JSON</el-button>
-                          <el-button size="small" plain @click="exportSpec">导出知识库 .md</el-button>
+                          <el-button size="small" plain @click="exportSpec">写入知识库</el-button>
                         </div>
                       </div>
                     </template>

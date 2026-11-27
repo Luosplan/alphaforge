@@ -196,10 +196,12 @@ export const api = {
   /** 左栏拖拽后的顺序，整份覆盖 */
   labSaveOrder: (order: string[]) =>
     http.put<{ order: string[] }>('/lab/order', { order }),
-  /** 策略库：每种策略一篇经验 md */
+  /** 知识库：每种策略一篇经验 md + 流程说明 */
   strategyDocs: () => http.get<{ items: StrategyDocItem[] }>('/strategy-docs'),
   strategyDoc: (id: string) =>
     http.get<{ id: string; markdown: string }>(`/strategy-docs/${id}`),
+  appendStrategyDoc: (id: string, heading: string, body: string) =>
+    http.post<{ id: string; path: string }>(`/strategy-docs/${id}/append`, { heading, body }),
   /** 经验库索引：每日 md 列表 + 滚动《经验》+ 平仓统计 */
   journal: () => http.get<JournalIndex>('/journal'),
   journalDay: (date: string) =>

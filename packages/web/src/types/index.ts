@@ -1574,7 +1574,7 @@ export interface JournalIndex {
   min_edge: number
 }
 
-/** 策略库：一篇策略一篇经验 md */
+/** 知识库：一篇策略一篇经验 md */
 export interface StrategyDocItem {
   id: string
   name: string

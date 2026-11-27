@@ -30,10 +30,18 @@ def profile() -> dict:
 def accounts() -> dict[str, dict]:
     """持仓的唯一来源：实验室里当前策略集的模拟盘账户。
 
-    已删除策略的旧账户还躺在 lab.json 里，不按 `STRATEGY_MAP` 过一道，
-    页面上会冒出几个永远不动的幽灵持仓。
+    口径与自动驾驶 `_strategy_ids` 对齐：内置三条 +「仍在策略列表且已有账户」
+    的自定义战法。只按 `STRATEGY_MAP` 会漏掉用户在 Lab 里正在跑的自定义账户；
+    反过来把 lab.json 里已删策略的旧账全放进来，又会冒出幽灵持仓。
     """
-    return {sid: acc for sid, acc in get_lab().accounts().items() if sid in STRATEGY_MAP}
+    from alphaforge_engine.selector import strategy_list
+
+    live = {row["id"] for row in strategy_list(store().strategies())}
+    out: dict[str, dict] = {}
+    for sid, acc in get_lab().accounts().items():
+        if sid in STRATEGY_MAP or sid in live:
+            out[sid] = acc
+    return out
 
 
 def portfolio():
