@@ -119,9 +119,11 @@ def compute(sym: dict, series: dict, memberships: set[str]) -> dict | None:
     # `volratio ≥ 1.4` 之后全市场只剩 1 只、再叠位置约束就是 0 只，
     # 策略静默地永远选不出票。蓄势描述的是「启动之前」的状态，本来就不该
     # 把启动当天算进去。
-    amp5 = _amplitude(highs, lows, closes, 5, offset=1)
+    amp5_prior = _amplitude(highs, lows, closes, 5, offset=1)
     amp_base = _amplitude(highs, lows, closes, 20, offset=6)
-    squeeze = round(amp5 / amp_base * 100, 2) if amp_base > 0 else 100.0
+    squeeze = round(amp5_prior / amp_base * 100, 2) if amp_base > 0 else 100.0
+    # 含今日：日波策略要的是「当前一天能走出多大」，不是蓄势用的启动前窗口。
+    amp5 = round(_amplitude(highs, lows, closes, 5, offset=0), 2)
 
     tripod = [ma5, ma10, ma20]
     converge = (round((max(tripod) / min(tripod) - 1) * 100, 2)
@@ -163,6 +165,7 @@ def compute(sym: dict, series: dict, memberships: set[str]) -> dict | None:
         "up_days": _up_days(closes),
         "dist_high": round((1 - closes[-1] / max(max(highs[-250:]), 1e-9)) * 100, 2),
         "vol20": round(statistics.pstdev(rets) * (252 ** 0.5) * 100, 2) if len(rets) > 2 else 0.0,
+        "amp5": amp5,
         "max_dd60": round(_max_drawdown(closes[-60:]), 2),
         "main_net": round((mains[-1] if mains else 0.0) / 1e8, 4),
         "mainflow": round((mains[-1] / amount * 100) if mains and amount else 0.0, 2),

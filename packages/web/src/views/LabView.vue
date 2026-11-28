@@ -92,6 +92,7 @@ const FACTOR_LABEL: Record<string, string> = {
   mom20: '20 日动量',
   mom60: '60 日动量',
   vol20: '20 日波动率',
+  amp5: '5 日平均振幅',
   dist_high: '距 52 周高点',
   volratio: '量比',
   mainflow: '主力净流入占比',

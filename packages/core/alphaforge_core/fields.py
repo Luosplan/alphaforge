@@ -139,6 +139,12 @@ FIELDS: list[Field] = [
     # ------------------------------------------------------------ 波动与回撤
     Field("vol20", "20 日波动率", "%", "num", ("波动率", "年化波动率", "波动", "波动性"),
           "近 20 日日收益标准差年化", "波动与回撤", NUM_OPS, -1),
+    # 日波策略的准入量：零售口语里的「波动率≥3%」多半指振幅，不是年化 σ。
+    # 含今日——要的是「眼下这只票一天能走出多大空间」，不是蓄势用的「启动前」。
+    Field("amp5", "5 日平均振幅", "%", "num",
+          ("振幅", "平均振幅", "5日振幅", "日振幅", "波幅"),
+          "近 5 日 (高-低)/昨收 均值，含今日；≥3 表示日波动空间够吃一截短差",
+          "波动与回撤", NUM_OPS, 1),
     Field("max_dd60", "60 日最大回撤", "%", "num", ("最大回撤", "回撤", "60日最大回撤"),
           "近 60 个交易日最大回撤幅度", "波动与回撤", NUM_OPS, -1),
 
@@ -256,7 +262,7 @@ NUMERIC_FIELDS: list[Field] = [f for f in FIELDS if f.kind == "num"]
 # 拿它当正向权重会把「跌得越狠」当成越好；它们只适合做条件过滤（between）。
 # `ind_limit_prev` 只用来判「昨天还没联动」，是布尔语义，不能加权。
 WEIGHTABLE_FIELDS: list[str] = [
-    "mom5", "mom20", "mom60", "vol20", "dist_high", "volratio", "mainflow",
+    "mom5", "mom20", "mom60", "vol20", "amp5", "dist_high", "volratio", "mainflow",
     "main_net", "net5d", "roe", "ep", "dividend", "pe", "float_mv",
     "squeeze", "ma_converge", "pullback5",
     "ind_limit_cnt", "ind_strength", "ind_rank_pct",

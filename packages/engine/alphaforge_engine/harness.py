@@ -92,7 +92,7 @@ from .backtest import DEFAULTS, MODEL_VERSION, build_panel, run_backtest, slice_
 # 学出「买涨得最猛的那只」，永远变不出「缩量回踩 5 日线」这种买点。
 # 用户抱怨「自进化没用」，根因不在采样、不在目标函数，在这里。
 WEIGHT_GENES: tuple[str, ...] = (
-    "mom5", "mom20", "mom60", "vol20", "dist_high", "volratio",
+    "mom5", "mom20", "mom60", "vol20", "amp5", "dist_high", "volratio",
     "squeeze", "ma_converge", "pullback5",
     "ind_limit_cnt", "ind_strength", "ind_rank_pct",
 )
@@ -108,7 +108,8 @@ BOUNDS: dict[str, tuple[float, float]] = {
     # 目标价 +200%，等于这条策略只剩「减半 + 止损 + 时间止损」三档退出。
     # 6 倍 ATR 还在「一天之内够不着但一周内有机会」的范围里，再高就没意义了。
     "tp2_atr": (3.0, 6.0),
-    "time_stop": (2, 60),
+    # 下限 1：日波持仓定义就是隔日卖；2 会把声明值 1 在进化里抬死。
+    "time_stop": (1, 60),
     # 这里**没有** `rebalance`：进场已经改成「每天补空缺仓位」，与模拟盘一致，
     # 调仓周期这个基因只剩下「让账户空着的时间变长」这一个作用——它会让搜索
     # 把「钱没买满」当成降低回撤的手段，实测能把平均仓位压到 25%。
@@ -140,8 +141,12 @@ def bounds_for(spec: dict | None = None) -> dict[str, tuple[float, float]]:
     declared = int(spec.get("top_n") or DEFAULTS["top_n"])
     declared_ind = int(spec.get("max_per_industry") or DEFAULTS["max_per_industry"])
     declared_ts = int(spec.get("time_stop") or DEFAULTS["time_stop"])
-    ts_lo = max(int(BOUNDS["time_stop"][0]), declared_ts - 2)
-    ts_hi = min(int(BOUNDS["time_stop"][1]), declared_ts + 4)
+    # 声明 ≤1 是策略定义（隔日必卖），锁死；再放宽就变成另一条策略。
+    if declared_ts <= 1:
+        ts_lo = ts_hi = max(1, declared_ts)
+    else:
+        ts_lo = max(int(BOUNDS["time_stop"][0]), declared_ts - 2)
+        ts_hi = min(int(BOUNDS["time_stop"][1]), declared_ts + 4)
     return {
         **BOUNDS,
         "top_n": (declared, declared),

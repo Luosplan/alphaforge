@@ -33,6 +33,6 @@
 ## 7. 策略经验写入知识库
 
 改策略参数、回测/模拟有结论、或对某策略有心得（提高收益、降低回撤、亏损归因、反思）时，
-必须追加到 `data/strategy-docs/{策略id}.md`（打板 `daban`、一进二 `second`、波段 `trend`；
+必须追加到 `data/strategy-docs/{策略id}.md`（打板 `daban`、一进二 `second`、波段 `trend`、日波 `dayvol`；
 新策略同步新建同名 md）。写进「怎么提高收益率 / 怎么让回撤小 / 为啥会亏钱 / 反思」对应小节，
 变更用表格记：日期、改了什么、为什么、结果。系统流程说明放在 `data/strategy-docs/flow.md`。

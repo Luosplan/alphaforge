@@ -118,6 +118,7 @@ FACTORS: dict[str, tuple[str, int]] = {
     "mom20": ("20 日动量", 1),
     "mom60": ("60 日动量", 1),
     "vol20": ("20 日波动率", -1),
+    "amp5": ("5 日平均振幅", 1),
     "dist_high": ("距 52 周高点", -1),
     "volratio": ("量比", 1),
     "mainflow": ("主力净流入占比", 1),
@@ -613,6 +614,8 @@ def _code_bars(s: dict, pos: dict[str, int], n_cal: int,
     f["mom20"] = [_hold(c, i, 20) for i in range(m)]
     f["mom60"] = [_hold(c, i, 60) for i in range(m)]
     f["vol20"] = [_vol(c, i, 20) for i in range(m)]
+    # 含今日，与 factors.compute 的 amp5 同口径（蓄势用的 squeeze 仍不含今日）。
+    f["amp5"] = [round(_amp_mean(h, l, c, i, 5, offset=0), 4) for i in range(m)]
     f["dist_high"] = [_dist_high(h, c, i) for i in range(m)]
     f["volratio"] = [_volratio(amt, i, 5) for i in range(m)]
     # 蓄势与回踩：口径与 `alphaforge_data.factors.compute` 逐列对齐。
@@ -924,7 +927,9 @@ def run_backtest(engine, spec: dict | None = None, panel: Panel | None = None,
     cfg["top_n"] = max(1, min(int(cfg["top_n"]), 20))
     cfg["max_per_industry"] = max(1, min(int(cfg["max_per_industry"]), 12))
     cfg["rebalance"] = max(1, min(int(cfg["rebalance"]), 20))
-    cfg["time_stop"] = max(3, min(int(cfg["time_stop"]), 120))
+    # 下限 1：日波这类「买次日开、再下一交易日开盘走」的策略定义就是 1 日持仓。
+    # 以前钳在 3，声明 time_stop=1 会被静默抬到 3，最短持仓永远做不出来。
+    cfg["time_stop"] = max(1, min(int(cfg["time_stop"]), 120))
     # 弱势是否参与由策略自己声明（见 `selector.STRATEGIES` 里各条的注释）。
     # 不进 cfg 也不进基因组：它是策略的**性质**，不是可搜参数——
     # 让遗传搜索去挑「弱市该不该做」，等于让它挑这段行情是牛是熊。

@@ -269,16 +269,18 @@ class Syncer:
         return None
 
     def _factor_inputs(self) -> str:
-        """因子只依赖三样东西：日线到哪天、那天有多少根、资金流到哪天。
+        """因子依赖：日线到哪天、当天根数、资金流到哪天、因子列集合。
 
         不拿 daily_sync / flow_sync 的时间戳当判据——那两个在「跑了一遍但没拿到
         新数据」时也会推进，于是每次点同步都要白算 43s 的全市场因子。
+        列集合必须进戳：只加列（如 amp5）时日线/资金流不变，不改戳会永远跳过重算，
+        新列整列 NULL，依赖它的策略静默选不出票。
         """
         conn = self.repo.conn
         last = conn.execute("SELECT MAX(date) FROM daily").fetchone()[0] or ""
         n = conn.execute("SELECT COUNT(*) FROM daily WHERE date=?", (last,)).fetchone()[0]
         flow_last = conn.execute("SELECT MAX(date) FROM flow").fetchone()[0] or ""
-        return f"{last}|{n}|{flow_last}"
+        return f"{last}|{n}|{flow_last}|c{len(FACTOR_COLUMNS)}"
 
     # ------------------------------------------------------------------ 标的
     def step_universe(self, run_id: int = 0) -> int:

@@ -263,6 +263,8 @@ FACTOR_NUMERIC: tuple[str, ...] = (
     # 因子表没有这一列，于是「今日选股」按 `pool_limit_min` 过滤时无从取值，
     # 门槛静默失效——打板策略会选出今天根本没涨停的票。
     "limit_cnt",
+    # v4：日波准入。追加在末尾，与 ALTER 顺序一致，避免老库 INSERT 错位。
+    "amp5",
 )
 
 FACTOR_BOOL: tuple[str, ...] = (
