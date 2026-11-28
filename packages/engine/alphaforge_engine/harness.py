@@ -163,6 +163,15 @@ TURNOVER_PENALTY = 0.02  # 每 1 倍换手扣 0.02 分
 CALMAR_CAP = 4.0         # Calmar 计分封顶，避免「回撤压到 1%」的解把其它项全挤成噪声
 EXPOSURE_WEIGHT = 0.20   # 平均仓位每偏离 50% 一个单位的分差
 
+# 毕业门槛：模拟盘「稳定到可以谈实盘」的硬线（见 data/strategy-docs/flow.md）。
+# 比进化采纳更严——采纳只决定换不换参，毕业决定能不能动真钱。
+GRAD_MIN_DAYS = 40
+GRAD_MIN_CLOSED = 20
+GRAD_MIN_WIN_RATE = 55.0   # 已了结胜率 %
+GRAD_MIN_PNL_PCT = 0.0     # 累计收益 %
+GRAD_MAX_DRAWDOWN = 0.25   # 最大回撤绝对值上限（25%）
+GRAD_MIN_EXPOSURE = 18.0   # 当前仓位 %；过低说明靠空仓刷收益
+
 
 def seed_genome(spec: dict | None = None, params: dict | None = None) -> dict:
     """以原策略为起点。搜索从「用户写的那条策略」出发，不是从随机点出发。
@@ -551,6 +560,102 @@ def adopt_verdict(result: dict, prev: dict | None = None,
 
     return {"action": action, "reason": reason, "checks": checks,
             "edge": edge, "level": level}
+
+
+def graduate_verdict(paper: dict | None, *, execution: dict | None = None) -> dict:
+    """模拟盘是否达到「可小仓实盘」门槛。
+
+    为什么单独成函数、不复用 adopt_verdict：进化采纳问的是「这组新参数
+    样本外有没有比基线好」；毕业问的是「当前账户在真行情上是否已经稳住」。
+    两套问题、两套样本，混在一起会让「换了参」被误读成「可以下真钱」。
+
+    `paper` 取 `paper.snapshot` 的输出；`execution` 可传自动驾驶滚动的
+    plan_health（orders / fill_rate / avg_adverse_bps），没有就从账户
+    equity 与 statistics 判，执行质量那一项记「无样本」并放行——样本不够
+    时不能假装过了，也不能拿空证据卡死。
+    """
+    from alphaforge_core.metrics import max_drawdown as _mdd
+
+    if not paper:
+        return {
+            "ready": False,
+            "action": "simulate",
+            "reason": "模拟盘尚未启动，继续选股与模拟买卖",
+            "checks": [],
+        }
+
+    summary = paper.get("summary") or {}
+    stats = paper.get("statistics") or {}
+    equity_rows = paper.get("equity") or []
+    values = [float(r["value"]) for r in equity_rows if r.get("value") is not None]
+    days = len(values)
+    closed = int(stats.get("closed_count") or 0)
+    win_rate = float(stats.get("win_rate") or 0.0)
+    pnl_pct = float(summary.get("pnl_pct") or 0.0)
+    exposure = float(summary.get("position_ratio") or 0.0)
+    mdd = _mdd(values)[0] if len(values) >= 2 else 0.0
+
+    health = execution or {}
+    orders = int(health.get("orders") or 0)
+    fill_rate = health.get("fill_rate")
+    adverse = health.get("avg_adverse_bps")
+    if orders >= PAPER_MIN_ORDERS and fill_rate is not None:
+        exec_pass = (float(fill_rate) >= PAPER_MIN_FILL
+                     and (adverse is None or float(adverse) <= PAPER_MAX_BPS))
+        exec_value = (f"{orders} 张，成交 {float(fill_rate):.0f}%"
+                      + ("" if adverse is None else f"，滑点 {float(adverse):.0f}bp"))
+    elif orders > 0:
+        exec_pass = True
+        exec_value = f"样本 {orders} 张，尚不足以下结论"
+    else:
+        exec_pass = True
+        exec_value = "无成交样本"
+
+    checks = [
+        {"key": "days", "label": f"模拟观察 ≥ {GRAD_MIN_DAYS} 个交易日",
+         "pass": days >= GRAD_MIN_DAYS, "value": days},
+        {"key": "closed", "label": f"已了结 ≥ {GRAD_MIN_CLOSED} 笔",
+         "pass": closed >= GRAD_MIN_CLOSED, "value": closed},
+        {"key": "win_rate", "label": f"已了结胜率 ≥ {GRAD_MIN_WIN_RATE:.0f}%",
+         "pass": win_rate >= GRAD_MIN_WIN_RATE, "value": f"{win_rate:.1f}%"},
+        {"key": "pnl", "label": "模拟盘累计收益为正",
+         "pass": pnl_pct > GRAD_MIN_PNL_PCT, "value": f"{pnl_pct:+.2f}%"},
+        {"key": "drawdown", "label": f"最大回撤 ≤ {GRAD_MAX_DRAWDOWN * 100:.0f}%",
+         "pass": mdd <= GRAD_MAX_DRAWDOWN + 1e-9,
+         "value": f"{mdd * 100:.1f}%"},
+        # 用快照当下的仓位，不是回测 avg_exposure：毕业看的是「现在这笔账户
+        # 是不是空仓躺着」，不是搜索目标函数里的平均仓位。
+        {"key": "exposure", "label": f"当前仓位 ≥ {GRAD_MIN_EXPOSURE:.0f}%（防空仓刷收益）",
+         "pass": exposure >= GRAD_MIN_EXPOSURE or closed < GRAD_MIN_CLOSED,
+         "value": f"{exposure:.0f}%"},
+        {"key": "execution", "label": "模拟盘执行质量无异常",
+         "pass": exec_pass, "value": exec_value},
+    ]
+    failed = [c for c in checks if not c["pass"]]
+    if not failed:
+        return {
+            "ready": True,
+            "action": "ready",
+            "reason": "毕业门槛全过：可小仓实盘验证，成交仍须回流再优化",
+            "checks": checks,
+            "metrics": {
+                "days": days, "closed_count": closed, "win_rate": win_rate,
+                "pnl_pct": pnl_pct, "max_drawdown": round(mdd, 4),
+                "position_ratio": exposure,
+            },
+        }
+    return {
+        "ready": False,
+        "action": "simulate",
+        "reason": "继续模拟闭环：" + "、".join(
+            f"{c['label']}（{c['value']}）" for c in failed),
+        "checks": checks,
+        "metrics": {
+            "days": days, "closed_count": closed, "win_rate": win_rate,
+            "pnl_pct": pnl_pct, "max_drawdown": round(mdd, 4),
+            "position_ratio": exposure,
+        },
+    }
 
 
 def _brief(score: float, report: dict) -> dict:

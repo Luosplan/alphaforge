@@ -394,6 +394,43 @@ def write_day(engine, date_s: str, accounts: dict[str, dict]) -> dict:
     return doc
 
 
+def sync_strategy_docs(date_s: str, accounts: dict[str, dict]) -> list[dict]:
+    """把当日各策略的平仓结果沉淀进知识库对应 md。
+
+    日记按日、知识库按策略——两边都要有：日记看盘面全景，知识库看单策略归因。
+    只写有 SELL 的策略，避免空仓日把「反思」刷满无信息条目；同日补跑覆盖。
+    """
+    from . import strategy_docs
+
+    out: list[dict] = []
+    for sid, acc in accounts.items():
+        sells = [
+            t for t in (acc.get("trades") or [])
+            if t.get("date") == date_s and t.get("side") == "SELL"
+        ]
+        if not sells:
+            continue
+        wins = [t for t in sells if float(t.get("pnl") or 0) >= 0]
+        losses = [t for t in sells if float(t.get("pnl") or 0) < 0]
+        lines = [
+            f"- 平仓 {len(sells)} 笔（盈 {len(wins)} / 亏 {len(losses)}）",
+        ]
+        for t in sells:
+            pct = float(t.get("pnl_pct") or 0)
+            held = t.get("held_days")
+            lines.append(
+                f"- {'赚' if pct >= 0 else '亏'}："
+                f"{t.get('name') or ''}（{t.get('code')}）{pct:+.2f}%，"
+                f"持 {held if held is not None else '—'} 天，"
+                f"原因「{t.get('reason') or '—'}」"
+            )
+        got = strategy_docs.upsert_note(
+            sid, "收盘复盘", "\n".join(lines), date=date_s,
+        )
+        out.append(got)
+    return out
+
+
 # ---------------------------------------------------------------- 读档
 _HEAD = re.compile(r"^# (.+)$", re.M)
 

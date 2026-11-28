@@ -41,6 +41,7 @@ import type {
   LabEvoGeneration,
   LabHoldout,
   LabAdoption,
+  LabGraduation,
   AutopilotState,
   ReviewJournal,
   JournalIndex,
@@ -225,7 +226,7 @@ export const api = {
     }>('/lab/plans'),
 }
 
-/** 单策略详情：账户快照 + 完整回测 + 进化结果 */
+/** 单策略详情：账户快照 + 完整回测 + 进化结果 + 毕业判定 */
 export interface LabStrategyDetail {
   id: string
   name: string
@@ -255,5 +256,6 @@ export interface LabStrategyDetail {
     elapsed: number
     config: Record<string, number | string>
   } | null
+  graduation: LabGraduation
 }
 

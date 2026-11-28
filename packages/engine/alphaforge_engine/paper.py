@@ -763,10 +763,14 @@ def _next_plans(engine, feed: _Feed, spec: dict, params: dict,
     held = {p["code"] for p in positions}
     pos_by_code = {p["code"]: p for p in positions}
     slots = max(int(params["top_n"]) - len(held), 0)
+    top_n = int(params["top_n"])
     plans: list[dict] = []
     orders: list[dict] = []
+    # 计入 top_n 的「策略意图」卡数。模型否决要展示但不占这份额度，
+    # 否则前几名全被 skip 时后面可挂的票永远轮不到。
+    ranked = 0
     for item in items:
-        if len(plans) >= int(params["top_n"]):
+        if ranked >= top_n:
             break
         code = item["code"]
         signal_type = "ADD" if code in held else "ENTRY"
@@ -793,7 +797,7 @@ def _next_plans(engine, feed: _Feed, spec: dict, params: dict,
         if band and signal_type == "ENTRY":
             plan["entry_rule"] = f"高开 {band[0]:g}%~{band[1]:g}%"
         # 模型否决放在最前面判：卡片还是要出（人得看见「今天本来要买这只，
-        # 被经验库挡了」），但没有委托，也不占名额。
+        # 被经验库挡了」），但没有委托，也不占 top_n / 挂单名额。
         verdict = (review or {}).get("verdicts", {}).get(code)
         if verdict and verdict.get("verdict") == "skip":
             plan["llm"] = verdict
@@ -801,6 +805,7 @@ def _next_plans(engine, feed: _Feed, spec: dict, params: dict,
             plan["order_tone"] = "flat"
             plans.append(plan)
             continue
+        ranked += 1
         plans.append(plan)
         # 委托状态：这张卡到底有没有真的挂单，比「现价落在区间内」有用得多
         if code in held:
@@ -831,7 +836,7 @@ def _next_plans(engine, feed: _Feed, spec: dict, params: dict,
             plan["order_state"] = ORDER_REGIME
             plan["order_tone"] = "flat"
             continue
-        # 弱势参与（目前只有「板块联动首日」）：再加一道抱团准入——
+        # 弱势参与且 `weak_huddle`：再加一道抱团准入——
         # 行业当日涨停 ≥ N 家、或涨幅排名进前 M% 才建仓。
         # 判断口径与回测 `_huddle_ok` 同一组常量，回测调阈值这里自动跟着变。
         # 因子缺行（次新 / 停牌复牌）当「不抱团」：弱市里宁可错过。
@@ -980,10 +985,8 @@ def _regime_allows(engine, date_s: str, params: dict) -> bool:
 def _regime_scale(engine, date_s: str, params: dict) -> float:
     """择时系数：大盘在均线上 → 1.0（满额），否则看策略自己声明的口径。
 
-    返回 `REGIME_SCALE`（弱市半仓）或 `0.0`（停手）——取决于这个账户所属策略
-    有没有声明 `weak_participate`：
-    - 板块联动首日：弱市照做，只打抱团、半仓（放开实测更好）；
-    - 缩量蓄势 / 趋势波段：弱市停手（放开实测年化掉、回撤大）。
+    返回 `REGIME_SCALE`（弱市半仓）或 `0.0`（停手）——取决于账户是否声明
+    `weak_participate`。抱团准入另由 `weak_huddle` 控制（波段关掉）。
 
     **这个函数不回答「买哪只」**，只回答「买多少」。买不买由行业抱团决定
     （`_next_plans` 里的 `REGIME_HUDDLE_*`）。分开是因为依据不同：仓位看大盘，

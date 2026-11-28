@@ -997,6 +997,22 @@ export interface LabAdoption {
   level: string
 }
 
+/** 模拟盘是否达到「可小仓实盘」毕业门槛 */
+export interface LabGraduation {
+  ready: boolean
+  action: 'ready' | 'simulate'
+  reason: string
+  checks: LabAdoptionCheck[]
+  metrics?: {
+    days: number
+    closed_count: number
+    win_rate: number
+    pnl_pct: number
+    max_drawdown: number
+    position_ratio: number
+  }
+}
+
 /** 每一代的最优个体：得分与它那一次回测的关键指标 */
 export interface LabEvoGeneration {
   generation: number
@@ -1071,6 +1087,7 @@ export interface LabStrategyRow {
     equity: Array<{ date: string; value: number; benchmark: number | null }>
   } | null
   evolution: LabEvolutionBrief | null
+  graduation: LabGraduation
 }
 
 export interface LabOverview {
@@ -1084,6 +1101,7 @@ export interface LabOverview {
     paper_nav: number
     paper_pnl: number
     plan_count: number
+    graduated?: number
   }
   strategies: LabStrategyRow[]
   plans: LabPlanCard[]
@@ -1467,90 +1485,6 @@ export interface PlanHealth {
   to: string | null
   label: string
   tone: string
-}
-
-/** 知识库里的一只入选票：为什么选它，以及按当前参数算出的三个价位 */
-export interface PlaybookPick {
-  code: string
-  name: string
-  industry: string | null
-  rank: number
-  score: number
-  price: number
-  change_pct: number | null
-  limit_cnt: number | null
-  atr: number
-  levels: { stop: number; tp1: number; tp2: number }
-  hits: Array<{ field: string; label: string; op: string; target: unknown; value: number | null; unit: string }>
-  factors: Array<{
-    key: string
-    label: string
-    raw: number
-    z: number
-    weight: number
-    contribution: number
-    unit: string
-    desc: string
-  }>
-  huddle: { ind_limit_cnt?: number; ind_rank_pct?: number; industry?: string }
-  reason: { positive: string[]; negative: string[] }
-}
-
-/** 策略知识库：当前生效那一版策略的选股 / 出手 / 卖出说明 */
-export interface PlaybookStrategy {
-  id: string
-  name: string
-  desc: string
-  generation: number
-  fitness: number | null
-  based_on: string | null
-  params: Record<string, number | null>
-  selection: {
-    as_of: string | null
-    universe: string
-    universe_size: number
-    board_filter: { applied: boolean; allowed: string[]; blocked: number }
-    funnel: Array<{ key: string; label: string; count: number }>
-    conditions: Array<{ field: string; label: string; op: string; target: unknown; unit: string }>
-    sort: { by: string; desc: boolean; label: string } | null
-    top_n: number
-    max_per_industry: number
-    pool_limit_min: number
-    pool_limit_max: number
-    sent_min_top: number
-    sentiment: { up?: number; top?: number; ratio?: number }
-    sentiment_note: string
-    factors: Array<{ key: string; label: string; weight: number; desc: string }>
-    picks: PlaybookPick[]
-    notice: string
-  }
-  entry: {
-    timing: string
-    gap_band: [number, number] | null
-    gap_gate: boolean
-    gap_max: number
-    gap_min: number
-    regime_scale: number
-    market_ma: number
-    weak_participate: boolean
-    weak_huddle: boolean
-    allow_add: boolean
-    sizing: {
-      top_n: number | null
-      max_per_industry: number | null
-      single_weight: number
-      risk_per_trade: number
-    }
-  }
-  exit: {
-    stop_atr: number
-    tp1_atr: number
-    tp2_atr: number
-    time_stop: number
-    breakeven_after_tp1: boolean
-    need_limit_close: boolean
-    entry_rule: string
-  }
 }
 
 /** 经验库：《经验》md + 全量平仓统计。统计是用来验证经验里每句话的 */

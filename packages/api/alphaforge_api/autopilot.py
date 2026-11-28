@@ -5,19 +5,21 @@
 - **盘中**（交易日 9:30–11:30 / 13:00–15:00）：每 5 分钟刷一次实时快照，
   对「持仓 + 今日候选」做一轮盯盘分析。盘中不做任何交易动作。
 - **收盘**（15:05 之后，每天一次）：同步当日日线 → 推进模拟盘（成交昨日委托、
-  生成次日计划）→ 生成复盘 → 对每条策略跑一遍进化 → 落盘。
+  生成次日计划）→ 生成复盘 → 对每条策略跑一遍进化；若采纳，立刻按新参
+  重挂明日委托 → 落盘。
 
 为什么进化放在收盘而不是半夜
 ----------------------------
-进化要吃「截至今天的完整日线」。收盘后数据一到就能跑，跑完的参数正好用来
-生成次日计划——顺序不能反，否则明天用的是用前天数据搜出来的参数。
-窗口 60 天 × 24×6=144 次评估，两条策略几十秒内跑完，这个时间点完全不必异步。
+进化要吃「截至今天的完整日线」。收盘后数据一到就能跑；采纳后由
+`_apply_evolution` force 重算计划卡，明天开盘用的就是刚搜出来的参数。
+窗口 60 天 × 24×6=144 次评估，几条策略几十秒内跑完，这个时间点完全不必异步。
 
 为什么每天进化不会把参数调坏
 ----------------------------
 搜索本身每次都会给出「比基线分高」的基因组（它就是训练集上挑最好的），
 所以**分数不能作为采纳依据**。真正的闸门是 `harness.adopt_verdict`：
-样本外 edge > 0.2 且连续两次一致才换参数。天天跑、极少换，才是安全的用法。
+样本外 edge > 0.2，且要么 edge ≥ 0.35 一次采纳、要么连续两次 win。
+天天跑、极少换，才是安全的用法。
 """
 
 from __future__ import annotations
@@ -606,6 +608,9 @@ class Autopilot:
             steps.append({"step": "计划执行复盘",
                           "orders": plan_stats["order_count"],
                           "filled": plan_stats["filled_count"]})
+            # 把「挂了几张 / 成交几张 / 滑点」写回各账户当日 execution。
+            # 毕业门槛读的是账户流水；以前这里只记 skips，执行质量永远「无样本」。
+            _write_execution_fills(lab, plan_stats, today)
             # 滚进执行质量历史：同一天重跑收盘时**替换**而不是追加，否则补跑
             # 一次，20 天样本里就有两天各算了两遍，成交率会被自己的重跑污染。
             hist = [r for r in (self.state.get("plan_history") or [])
@@ -631,10 +636,13 @@ class Autopilot:
             from alphaforge_engine import journal
             try:
                 accs = {sid: lab.account(sid) for sid in self._strategy_ids()}
-                doc = journal.write_day(mkt, today,
-                                        {k: v for k, v in accs.items() if v})
-                journal.write_lessons({k: v for k, v in accs.items() if v})
+                alive = {k: v for k, v in accs.items() if v}
+                doc = journal.write_day(mkt, today, alive)
+                journal.write_lessons(alive)
+                # 按策略沉淀到知识库：日记仍按日，战法心得进 strategy-docs
+                synced = journal.sync_strategy_docs(today, alive)
                 steps.append({"step": "复盘经验库", "file": doc["file"],
+                              "strategy_docs": [r["id"] for r in synced],
                               **doc["stats"]})
             except Exception as exc:                     # noqa: BLE001
                 # 经验库写失败不该把收盘任务判成失败：账户已经推进、复盘已经生成，
@@ -727,6 +735,37 @@ _pilot: Autopilot | None = None
 # （止损 / 时间止损）。按出现次数排会把「止损 22 次」顶到最前面，
 # 复盘读起来像在宣布一天都在割肉，而实际动作结构是止盈为主。
 _EXIT_ORDER = ("计划减仓", "未封板离场", "TP2 清仓", "TP1 减半", "保本止损", "止损", "时间止损")
+
+
+def _write_execution_fills(lab, plan_stats: dict, today_s: str) -> None:
+    """把当日挂单成交统计写进各账户 `execution`，供毕业门槛按策略读取。"""
+    bps_by: dict[str, list[float]] = {}
+    for row in plan_stats.get("rows") or []:
+        sid = row.get("strategy_id")
+        if sid and row.get("adverse_bps") is not None:
+            bps_by.setdefault(sid, []).append(float(row["adverse_bps"]))
+    for row in plan_stats.get("by_strategy") or []:
+        sid = row.get("strategy_id")
+        acc = lab.account(sid) if sid else None
+        if not acc:
+            continue
+        orders = int(row.get("orders") or 0)
+        filled = int(row.get("filled") or 0)
+        bps = bps_by.get(sid) or []
+        patch = {
+            "order_count": orders,
+            "filled_count": filled,
+            "fill_rate": round(filled / orders * 100, 1) if orders else None,
+            "avg_adverse_bps": round(sum(bps) / len(bps), 1) if bps else None,
+        }
+        execs = list(acc.get("execution") or [])
+        hit = next((i for i, e in enumerate(execs) if e.get("date") == today_s), None)
+        if hit is None:
+            execs.append({"date": today_s, "skips": [], **patch})
+        else:
+            execs[hit] = {**execs[hit], **patch}
+        acc["execution"] = execs[-60:]
+        lab.put_account(acc)
 
 
 def _sealed_today(mkt, code: str, today_s: str) -> bool:

@@ -795,7 +795,8 @@ onBeforeUnmount(stopPoll)
             <div class="si-body">
               <div class="si-top">
                 <span class="si-name">{{ s.name }}</span>
-                <span v-if="s.generation" class="chip brand">{{ s.generation }} 代</span>
+                <span v-if="s.graduation?.ready" class="chip brand">可实盘</span>
+                <span v-else-if="s.generation" class="chip brand">{{ s.generation }} 代</span>
               </div>
               <div class="si-meta num">
                 <span :class="toneOf(s.backtest?.metrics.total_return)">
@@ -1367,6 +1368,23 @@ onBeforeUnmount(stopPoll)
                         <b class="num">{{ detail.paper.last_run ?? '未启动' }}</b>
                       </div>
                     </div>
+
+                    <template v-if="detail.graduation">
+                      <div class="block-title">毕业门槛 · 稳定才实盘</div>
+                      <div class="adopt-box" :class="detail.graduation.ready ? 'adopt' : 'hold'">
+                        <span class="chip" :class="detail.graduation.ready ? 'brand' : 'flat'">
+                          {{ detail.graduation.ready ? '可小仓实盘' : '继续模拟' }}
+                        </span>
+                        <span class="adopt-reason">{{ detail.graduation.reason }}</span>
+                      </div>
+                      <ul class="adopt-checks">
+                        <li v-for="c in detail.graduation.checks" :key="c.key">
+                          <span class="tick" :class="c.pass ? 'ok' : 'no'">{{ c.pass ? '✓' : '✗' }}</span>
+                          <span>{{ c.label }}</span>
+                          <span class="muted num">实际 {{ c.value }}</span>
+                        </li>
+                      </ul>
+                    </template>
 
                     <div class="block-title">
                       持仓

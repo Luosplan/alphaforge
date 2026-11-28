@@ -230,6 +230,35 @@ def _brief_backtest(rep: dict | None) -> dict | None:
     }
 
 
+def _execution_health(account: dict | None) -> dict | None:
+    """从账户每日 execution 滚一份成交率 / 滑点，供毕业门槛复用。
+
+    账户自己的流水优先（按策略拆开）；没有样本时退回自动驾驶滚动的
+    `plan_health`——那是整条收盘链路真正记过挂单/成交的地方。
+    """
+    if account:
+        rows = [r for r in (account.get("execution") or [])
+                if int(r.get("order_count") or 0) > 0]
+        if rows:
+            orders = sum(int(r.get("order_count") or 0) for r in rows)
+            filled = sum(int(r.get("filled_count") or 0) for r in rows)
+            bps_num = sum(float(r.get("avg_adverse_bps") or 0) * int(r.get("order_count") or 0)
+                          for r in rows if r.get("avg_adverse_bps") is not None)
+            bps_den = sum(int(r.get("order_count") or 0)
+                          for r in rows if r.get("avg_adverse_bps") is not None)
+            return {
+                "orders": orders,
+                "filled": filled,
+                "fill_rate": round(filled / orders * 100, 1) if orders else None,
+                "avg_adverse_bps": round(bps_num / bps_den, 1) if bps_den else None,
+            }
+    try:
+        from ..autopilot import get_pilot
+        return get_pilot().status().get("plan_health") or None
+    except Exception:                                    # noqa: BLE001
+        return None
+
+
 # ------------------------------------------------------------------ 总览
 @router.get("/overview")
 def overview(request: Request):
@@ -245,6 +274,7 @@ def overview(request: Request):
     pnl_total = 0.0
     win_rates: list[float] = []
     calmars: list[float] = []
+    ready_n = 0
 
     for item in _roster():
         sid = item["id"]
@@ -252,6 +282,10 @@ def overview(request: Request):
         snap = paper.snapshot(mkt, acc) if acc else None
         rep = _brief_backtest(_saved_backtest(sid))
         evo = evolutions.get(sid)
+        graduation = harness.graduate_verdict(
+            snap, execution=_execution_health(acc))
+        if graduation.get("ready"):
+            ready_n += 1
 
         if rep and rep.get("available"):
             m = rep["metrics"] or {}
@@ -297,6 +331,7 @@ def overview(request: Request):
                 # 该不该真换参数：edge + 连续两次一致 + 风控门槛
                 "adoption": (evo or {}).get("adoption"),
             } if evo else None,
+            "graduation": graduation,
         })
 
     return ok({
@@ -310,13 +345,14 @@ def overview(request: Request):
             "paper_nav": round(nav_total, 2),
             "paper_pnl": round(pnl_total, 2),
             "plan_count": len(plans),
+            "graduated": ready_n,
         },
         "strategies": rows,
         "plans": plans,
         "notes": [
+            "全程模拟优先：胜率 / 收益 / 回撤 / 执行质量同时稳住才谈实盘（见知识库 flow）",
             "回测只用价量因子：库里的 ROE / PE / 股息率只有当前截面，没有历史序列",
-            "成交价取信号次日开盘价；行业与 ST 标记为当前值，不是历史值",
-            "模拟盘每策略独立 100 万，按 T+1 开盘成交，一天推进一格",
+            "成交价取信号次日开盘价；模拟盘每策略独立 100 万，按 T+1 开盘成交",
         ],
     })
 
@@ -328,13 +364,16 @@ def strategy_detail(request: Request, strategy_id: str):
     lab = get_lab()
     spec = _live_spec(strategy_id)
     acc = lab.account(strategy_id)
+    snap = paper.snapshot(mkt, acc) if acc else None
     return ok({
         "id": strategy_id,
         "name": spec.get("name") or strategy_id,
         "spec": spec,
-        "paper": paper.snapshot(mkt, acc) if acc else None,
+        "paper": snap,
         "backtest": _saved_backtest(strategy_id),
         "evolution": lab.evolution(strategy_id),
+        "graduation": harness.graduate_verdict(
+            snap, execution=_execution_health(acc)),
     })
 
 
@@ -388,18 +427,57 @@ _EVOLVE: dict = {
 
 
 def _apply_evolution(strategy_id: str, result: dict) -> dict:
-    """把最优基因组写进账户的 spec 与结构参数。持仓不动，只影响下一次选股。"""
+    """把最优基因组写进账户的 spec 与结构参数，并立刻按新参重挂明日委托。
+
+    持仓不动。收盘链路是先 `paper.step` 再进化：若不在这里 `force` 刷一遍
+    计划卡，今晚挂出的仍是旧权重 / 旧 ATR，新参要到 T+2 才进场。
+    """
     lab = get_lab()
     acc = lab.account(strategy_id)
     if acc is None:
         spec = result["best"]["spec"]
         acc = paper.empty_account(strategy_id, spec.get("name") or strategy_id, spec)
+    before = {k: (acc.get("params") or {}).get(k) for k in paper.PARAM_KEYS}
+    genome = result["best"]["genome"]
     acc["spec"] = result["best"]["spec"]
     acc["params"] = {**(acc.get("params") or {}),
-                     **{k: result["best"]["genome"][k] for k in paper.PARAM_KEYS}}
+                     **{k: genome[k] for k in paper.PARAM_KEYS}}
     acc["generation"] = int(acc.get("generation") or 0) + 1
     acc["fitness"] = result["best"]["score"]
+    # 今天已推进过 → force 只重算计划卡，不会把止损 / 止盈再跑一遍。
+    if acc.get("last_run"):
+        acc, _ = paper.step(market(), acc, store().profile(), force=True)
     lab.put_account(acc)
+
+    # AGENTS §7：改参必须进知识库。采纳是唯一真改参的入口（手点 / 收盘自动共用）。
+    from alphaforge_engine import strategy_docs
+    base = (result.get("baseline") or {}).get("score")
+    hold = result.get("holdout") or {}
+    edge = (result.get("adoption") or {}).get("edge")
+    changed = [
+        f"{k}: {before.get(k)} → {genome.get(k)}"
+        for k in paper.PARAM_KEYS
+        if before.get(k) != genome.get(k)
+    ]
+    lines = [
+        f"- 代次 → 第 {acc['generation']} 代",
+        f"- 得分 {result['best']['score']}"
+        + (f"（起点 {base}）" if base is not None else ""),
+    ]
+    if edge is not None:
+        lines.append(f"- 样本外 edge {float(edge):+.4f}"
+                     + (f"，{hold.get('level')}" if hold.get("level") else ""))
+    if changed:
+        lines += ["", "结构参数变更", ""] + [f"- {c}" for c in changed]
+    reason = (result.get("adoption") or {}).get("reason")
+    if reason:
+        lines += ["", f"- 采纳理由：{reason}"]
+    as_of = result.get("as_of")
+    strategy_docs.upsert_note(
+        strategy_id, "进化采纳", "\n".join(lines),
+        date=as_of if isinstance(as_of, str) and as_of else None,
+    )
+
     return acc
 
 

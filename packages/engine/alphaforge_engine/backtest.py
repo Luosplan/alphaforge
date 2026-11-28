@@ -1282,15 +1282,9 @@ def run_backtest(engine, spec: dict | None = None, panel: Panel | None = None,
             # 已持仓仍按止损/止盈/减仓走完。系数统一放在 `REGIME_SCALE` 一处，
             # 模拟盘读同一个常量，两边不会各说各话。
             regime_ok = regime is None or (d < len(regime) and regime[d])
-            # 弱势时按策略分开处理，不是一刀切：
-            # - 声明了 `weak_participate` 的策略（目前只有「板块联动首日」）
-            #   照常做，但只打抱团 + 半仓；
-            # - 其余策略 scale=0 → 预算 0 股，自然一张单都不挂。
-            #
-            # 凭什么这么分：1260 天样本上放开弱势，板块联动 17.31%→18.81%、
-            # 卡玛 0.67→0.69（变好）；缩量蓄势 15.50%→8.50%、卡玛 0.79→0.37；
-            # 趋势波段 21.83%→16.04%、回撤 −23.62%→−37.34%（都变差）。
-            # 「弱市里该不该做」取决于策略赚的是哪一种钱，不是一个统一答案。
+            # 弱势时按策略声明分开：`weak_participate` → 半仓（可再加抱团门槛）；
+            # 未声明 → scale=0，一张单都不挂。「弱市里该不该做」取决于策略
+            # 赚的是哪一种钱，不是一个统一答案。
             weak_on = (not regime_ok) and weak_participate
             scale = 1.0 if regime_ok else (REGIME_SCALE if weak_on else 0.0)
             # 每天扫一遍 Top-N，**已持有的票也在里面**：它今天又排进来了，说明
