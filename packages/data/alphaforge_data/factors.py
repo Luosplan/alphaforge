@@ -76,10 +76,19 @@ def price_limit(sym: dict) -> float:
 
 
 def compute(sym: dict, series: dict, memberships: set[str]) -> dict | None:
-    """一只票 → 一行因子。数据不足（上市不足 20 日）返回 None。"""
-    closes: list[float] = series["raw_close"]
-    highs: list[float] = series["raw_high"]
-    lows: list[float] = series["raw_low"]
+    """一只票 → 一行因子。数据不足（上市不足 20 日）返回 None。
+
+    价格全部用**前复权价**（`raw × adj`）：复权因子在 `sync` 里由分红送配
+    事件算好，除权日前后若直接用不复权价，`mom`/`change_pct`/`dist_high`/
+    `vol20` 会在除权日凭空多一根 -X% 的假跌，而回测（`backtest._code_bars`）
+    一直是复权口径——两处不统一，同一条策略在「今日选股」和「回测」里
+    会是两只票。这里统一成复权，与回测对齐。
+    """
+    adj: list[float] = series["adj"]
+    raw_closes: list[float] = series["raw_close"]
+    closes: list[float] = [c * a for c, a in zip(raw_closes, adj)]
+    highs: list[float] = [h * a for h, a in zip(series["raw_high"], adj)]
+    lows: list[float] = [l * a for l, a in zip(series["raw_low"], adj)]
     volumes: list[float] = series["volume"]
     amounts: list[float] = series["amount"]
     mains: list[float] = series["main_net"]
@@ -106,7 +115,10 @@ def compute(sym: dict, series: dict, memberships: set[str]) -> dict | None:
 
     pe = sym.get("pe")
     amount = amounts[-1] if amounts else 0.0
-    avg5 = sum(volumes[-6:-1]) / 5 if len(volumes) > 6 else (volumes[-1] if volumes else 0.0)
+    # 量比用**成交额**而不是成交量：复权会改成交量、成交额不受影响，与回测
+    # `backtest._volratio` 同口径。此前这里用 volume，回测用 amount，同一只票
+    # 在「今日选股」和「回测」里量比不同——除权日附近尤其明显。
+    avg5 = sum(amounts[-6:-1]) / 5 if len(amounts) > 6 else (amounts[-1] if amounts else 0.0)
     limit = price_limit(sym)
     chg = (closes[-1] / closes[-2] - 1) if n >= 2 and closes[-2] else 0.0
     prev_chg = (closes[-2] / closes[-3] - 1) if n >= 3 and closes[-3] else 0.0
@@ -151,7 +163,8 @@ def compute(sym: dict, series: dict, memberships: set[str]) -> dict | None:
             break
 
     return {
-        "price": round(closes[-1], 3),
+        # 现价用**不复权**真实价（用于展示与快照对齐），其余价格类因子都用复权价
+        "price": round(raw_closes[-1], 3),
         "change_pct": round(chg * 100, 2),
         "float_mv": round(float(sym.get("float_mv") or 0), 2),
         "amount": round(amount / 1e8, 4),
@@ -170,7 +183,7 @@ def compute(sym: dict, series: dict, memberships: set[str]) -> dict | None:
         "main_net": round((mains[-1] if mains else 0.0) / 1e8, 4),
         "mainflow": round((mains[-1] / amount * 100) if mains and amount else 0.0, 2),
         "net5d": round(sum(mains[-5:]) / 1e8, 4),
-        "volratio": round(volumes[-1] / avg5, 2) if avg5 else 1.0,
+        "volratio": round(amount / avg5, 2) if avg5 else 1.0,
         "limit_up": 1 if chg >= limit - 0.002 else 0,
         "above_ma20": 1 if closes[-1] > ma20 else 0,
         "ma_bull": 1 if ma5 > ma20 > ma60 else 0,

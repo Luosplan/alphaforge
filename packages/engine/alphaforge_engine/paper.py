@@ -114,6 +114,9 @@ def empty_account(strategy_id: str, name: str, spec: dict,
     base["limit_close_frac"] = float(spec.get("limit_close_frac") or 1.0)
     # 打板不加仓（见 `backtest.run_backtest` 里的同一条）。波段照常。
     base["allow_add"] = bool(spec.get("allow_add", True))
+    # 单票仓位硬顶：top_n=1 时 single_cap 会放到接近总仓，一笔止损就能打出
+    # 40% 账户回撤。策略可显式声明更小的 max_weight，模拟盘/回测同口径。
+    base["max_weight"] = float(spec["max_weight"]) if spec.get("max_weight") else None
     # 弱市要不要再要求行业抱团。缺省 True（板块联动型策略的口径），
     # 波段显式声明 False——它靠个股动量，不靠题材。
     base["weak_huddle"] = bool(spec.get("weak_huddle", True))
@@ -211,9 +214,24 @@ def step(engine, account: dict, profile: dict | None = None,
         return account, {"skipped": True, "reason": "没有新的交易日"}
     todo = todo[-MAX_CATCHUP:]
 
+    # 追平多日时共用一张覆盖首日的面板：`_selection_as_of` 以前写死 days=80，
+    # 超过 80 格的历史日会 ValueError→空选，打板/一进二整段零成交，看起来像
+    # 「策略不干活」，其实是补历史窗口把情绪高峰日裁掉了。
+    shared_panel = None
+    if len(todo) > 1:
+        from . import backtest as bt
+        first_idx = calendar.index(todo[0])
+        span = len(calendar) - first_idx
+        shared_panel = bt.build_panel(
+            engine, days=max(120, span), max_codes=600,
+            boards=prof.get("boards"),
+        )
+
     steps: list[dict] = []
     for date_s in todo:
-        account, info = _advance(engine, feed, account, prof, date_s)
+        account, info = _advance(
+            engine, feed, account, prof, date_s, panel=shared_panel,
+        )
         steps.append(info)
     return account, {"skipped": False, "steps": steps, "dates": todo,
                      "nav": steps[-1]["nav"] if steps else None}
@@ -241,7 +259,8 @@ def _refresh_plans(engine, feed: _Feed, account: dict, prof: dict,
     }
 
 
-def _advance(engine, feed: _Feed, account: dict, prof: dict, date_s: str) -> tuple[dict, dict]:
+def _advance(engine, feed: _Feed, account: dict, prof: dict, date_s: str,
+             panel=None) -> tuple[dict, dict]:
     params = {**DEFAULTS, **(account.get("params") or {})}
     # `weak_participate` / `gap_gate` / `gap_band` / `need_limit_close` 都是
     # 策略性质，v10 之后才陆续加进 params，老账户落盘的那份里没有。不补的话，
@@ -451,6 +470,9 @@ def _advance(engine, feed: _Feed, account: dict, prof: dict, date_s: str) -> tup
             continue
 
         weight = min(1.0 / int(params["top_n"]), single_cap(int(params["top_n"])))
+        mw = params.get("max_weight")
+        if mw is not None:
+            weight = min(weight, float(mw))
         # 择时降仓：弱市里每笔预算折半，而不是一张都不买。
         grep = (nav_open - cash) / nav_open if nav_open else 1.0
         if grep > MAX_GROSS:
@@ -497,7 +519,7 @@ def _advance(engine, feed: _Feed, account: dict, prof: dict, date_s: str) -> tup
     plans, new_orders, meta = _next_plans(
         engine, feed, spec, params, positions, nav, date_s,
         regime_scale=_regime_scale(engine, date_s, params),
-        boards=prof.get("boards"))
+        boards=prof.get("boards"), panel=panel)
 
     # ---- 3.4 弱转强：买入当日没封板 = 判断错了，次日开盘无条件走
     #
@@ -722,10 +744,94 @@ def holding_rows(positions: list[dict], params: dict | None = None,
     return rows
 
 
+def _selection_as_of(engine, spec: dict, date_s: str, depth: int,
+                     boards: dict | None = None, panel=None) -> dict:
+    """按 `date_s` 收盘截面选股。补历史时绝不能读「今天」的 factor 表。
+
+    `factor` 表只有最近几个交易日的截面；`step()` 一次补几十格时，若每天都
+    调 `execute()`，等于拿今天的情绪/涨停池去挂一个月前的单——打板在冰点日
+    会整段零成交，日波则会反复买卖「今天这几只」。回测面板是按日线重放的，
+    历史格必须走同一条 `_select`，买卖才算一次真实模拟。
+
+    面板窗口必须盖住 `date_s`：写死最近 80 日时，更早的情绪高峰日会直接空选，
+    追平模拟盘就变成「看起来从来没打过板」。
+    """
+    today_s = engine.trade_date.isoformat() if engine.trade_date else ""
+    if date_s == today_s:
+        return execute(engine, spec, top_n=depth, boards=boards)
+
+    from . import backtest as bt
+    from .selector import normalize_spec
+
+    cfg_n = normalize_spec(spec, depth)
+    if panel is None:
+        calendar = [d.isoformat() for d in engine.dates]
+        try:
+            idx = calendar.index(date_s)
+        except ValueError:
+            return {"items": [], "strategy_id": cfg_n["id"],
+                    "strategy_name": cfg_n["name"], "as_of": date_s}
+        span = len(calendar) - idx
+        panel = bt.build_panel(
+            engine, days=max(80, depth + 60, span), max_codes=600, boards=boards,
+        )
+    try:
+        d = panel.dates.index(date_s)
+    except ValueError:
+        return {"items": [], "strategy_id": cfg_n["id"],
+                "strategy_name": cfg_n["name"], "as_of": date_s}
+
+    weights = {k: v for k, v in (cfg_n["weights"] or {}).items() if k in panel.z}
+    total = sum(weights.values())
+    if total > 0:
+        weights = {k: v / total for k, v in weights.items()}
+    cfg = {
+        "top_n": depth,
+        "max_per_industry": cfg_n["max_per_industry"],
+        "pool_limit_min": cfg_n["pool_limit_min"],
+        "pool_limit_max": cfg_n["pool_limit_max"],
+        "board_tiers": cfg_n["board_tiers"],
+        "sent_min_top": cfg_n["sent_min_top"],
+        "filters": cfg_n["filters"],
+    }
+    picks = bt._select(panel, d, weights, cfg, depth)
+    items: list[dict] = []
+    for rank, (ci, score) in enumerate(picks, 1):
+        p = panel.bar[d][ci]
+        if p < 0:
+            continue
+        f = panel.bars[ci]["f"]
+        rank_col = f.get("ind_rank_pct")
+        rank_raw = rank_col[p] if rank_col is not None else None
+        lim_col = f.get("limit_cnt")
+        items.append({
+            "rank": rank,
+            "code": panel.codes[ci],
+            "name": panel.names[ci],
+            "industry": panel.industries[ci],
+            "score": round(float(score) * 100, 2),
+            "limit_cnt": float(lim_col[p] or 0) if lim_col is not None else 0.0,
+            "huddle": {
+                "ind_limit_cnt": float((f.get("ind_limit_cnt") or [0])[p] or 0),
+                "ind_limit_prev": float((f.get("ind_limit_prev") or [0])[p] or 0),
+                "ind_rank_pct": 100.0 if rank_raw is None else float(rank_raw),
+                "ind_strength": float((f.get("ind_strength") or [0])[p] or 0),
+                "industry": panel.industries[ci],
+            },
+        })
+    return {
+        "items": items,
+        "strategy_id": cfg_n["id"],
+        "strategy_name": cfg_n["name"],
+        "as_of": date_s,
+        "sentiment": panel.senti[d] if panel.senti else None,
+    }
+
+
 def _next_plans(engine, feed: _Feed, spec: dict, params: dict,
                 positions: list[dict], nav: float,
                 date_s: str, regime_scale: float = 1.0,
-                boards: dict | None = None) -> tuple[list[dict], list[dict]]:
+                boards: dict | None = None, panel=None) -> tuple[list[dict], list[dict]]:
     """按今日收盘选股 → 计划卡 + 明日委托。
 
     弱势（沪深300 在半年线下方）时按策略分开走：
@@ -746,7 +852,9 @@ def _next_plans(engine, feed: _Feed, spec: dict, params: dict,
     # 归成「不在池子」，看起来像选股不行，实际常常只是名额不够。
     depth = max(int(params["top_n"]), journal.SCREEN_DEPTH)
     try:
-        selection = execute(engine, spec, top_n=depth, boards=boards)
+        selection = _selection_as_of(
+            engine, spec, date_s, depth, boards=boards, panel=panel,
+        )
     except Exception:                                   # noqa: BLE001 - 选股失败不该拖垮记账
         return [], [], {}
     items = selection.get("items") or []

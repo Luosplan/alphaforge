@@ -97,6 +97,17 @@ def _suffix_of(code6: str) -> str:
     return _SUFFIX.get(code6[:1], "SZ")
 
 
+def _is_weekend(day: dt.date) -> bool:
+    """周六/周日不是交易日。
+
+    数据源在周末返回的是上一交易日的缓存数据（实测新浪日线周六返回周五收盘、
+    快照周六也回同样价格），照单全收会把周末写成「一个涨跌幅全 0 的假交易日」，
+    `trade_date` 跟着错位，情绪/因子/回测全部污染。节假日需要交易日历，但周末
+    是最常见也最容易漏的，先在这里挡住。
+    """
+    return day.weekday() >= 5
+
+
 def _est_amount(bar: dict) -> float:
     """成交额估算：量（手）× 100 × 均价。见模块头部的口径说明。"""
     avg = (bar["open"] + bar["high"] + bar["low"] + bar["close"]) / 4
@@ -558,6 +569,10 @@ class Syncer:
             return "", 0
         date_s = ts[:10]
         if int(ts[11:13] or 0) < 15:
+            return "", 0
+        # 周末不写当日 K 线：快照在周六/周日返回的是周五的缓存价，写进去就是
+        # 一根涨跌幅全 0 的假交易日，`trade_date` 会错位到周末。
+        if _is_weekend(dt.date.fromisoformat(date_s)):
             return "", 0
 
         ex_rights = {

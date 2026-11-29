@@ -105,11 +105,22 @@ TRADING_DAYS = 252
 # 「今日选股」与回测的排序口径统一（此前 sort 只有选股页读，回测一直按
 # 因子分排，页面推荐最高板、回测却在买分数最高那只，两张账对不上）。
 # 选股池变了，v13 及以前的打板回测不可比。
-MODEL_VERSION = 14
+# v15：① 股票池由「回测起点之前的窗口日均成交额」定（此前 `since` 取回测
+#     起点，把区间内才放量的票预先放进历史池，含前视偏差）；
+#     ② 次新股门槛：上市满 60 个交易日才进候选（此前只挡 <25 根 K 线，
+#     25~90 根的次新股带残缺历史与上市首日暴涨进池，是幸存者偏差）。
+#     两者都改变池子与可交易标的，历史回测全部不可比。
+MODEL_VERSION = 15
 
 
 # 多取一段做预热：mom60 / dist_high / vol20 在模拟首日就得有值
 WARMUP = 90
+
+# 次新股门槛：上市满 N 个交易日后才进候选。此前只挡「不足 25 根 K 线」，
+# 而 `listed` 字段一直没填充，导致 25~90 根 K 线的次新股带着残缺历史进池——
+# 上市首日暴涨（主板前 5 日无涨跌停）、mom60/vol20 恒为 0 的 z 值失真，
+# 都是回测能吃到、实盘吃不到的偏差。取 60 覆盖 mom60 预热并避开上市初期异常段。
+MIN_LISTED_BARS = 60
 
 # 回测可用的因子：key -> (中文名, 方向)。方向与 `alphaforge_core.fields` 一致，
 # 1 表示越大越好，-1 表示越小越好；z 值乘上方向之后，加权求和才有意义。
@@ -135,6 +146,11 @@ FACTORS: dict[str, tuple[str, int]] = {
     "ind_limit_cnt": ("同行业涨停家数", 1),
     "ind_strength": ("行业当日均涨", 1),
     "ind_rank_pct": ("行业内排名分位", -1),
+    # 板块资金流向：行业当日主力净流入总额在全市场的排名分位（越小越靠前，
+    # 即资金越扎堆）。这是「钱往哪儿涌」的直接度量——不是涨停家数的结果，
+    # 而是驱动涨停的原因。方向 -1：排名越靠前（分位越小）分越高。
+    "ind_flow_rank": ("行业资金流入排名", -1),
+    "ind_flow_rank5": ("行业5日累计资金流入排名", -1),
 }
 
 # 只有当前值、没有历史序列的字段。写清原因是这个模块的义务：
@@ -186,6 +202,26 @@ DEFAULTS: dict = {
     # 情绪闸门（打板用）：当日最高连板 ≥ 该值才开新仓，0 = 不看。
     # 打板赚的是接力情绪，情绪冰点的时候没有下一棒，选出来的票再强也没人接。
     "sent_min_top": 0,
+    # 全市场情绪闸门（通用，牛熊都适用）：当日全 A 涨停家数 ≥ 该值才开新仓。
+    # 与 `sent_min_top`（只看池子里的最高连板）不同，这是全市场聚合口径。
+    # 情绪冰点（涨停家数很少、跌停家数很多）意味着赚钱效应差，再好的选股
+    # 信号也没有资金接力——不管是牛市还是熊市，都要等情绪回暖才动手。
+    "sent_min_up": 0,
+    # 全市场跌停家数上限：跌停 ≥ 该值视为恐慌/冰点，不开新仓。0 = 不看。
+    "sent_max_down": 0,
+    # 情绪降温闸门：当日全 A 涨停家数较前一交易日**收缩**就不开新仓，0 = 不看。
+    # 这是「情绪方向」而不是「情绪水平」——实测「涨停收缩日买入」的 32 笔
+    # 胜率仅 41%、总盈亏 −6316，而「涨停未收缩日」29 笔胜率 52%、总盈亏 +187613。
+    # 情绪在降温说明上一波行情的赚钱效应在退潮，此刻的动量信号是「余温」，
+    # 买进去就是接盘。比「涨停 < 固定阈值」更准，因为涨停家数随牛熊周期漂移，
+    # 固定阈值会把熊市常态的 50 家都误判成冰点、也把牛市收缩日的 80 家放过去。
+    "sent_cool_off": 0,
+    # 全市场资金流向闸门：当日全 A 主力净流入总额（亿元）≥ 该值才开新仓，0 = 不看。
+    # 与涨停家数不同，这是「钱的总方向」——净流入为正说明有增量资金进场，
+    # 为负说明市场在失血。实测（500 天）：资金净流入>0 的日子次日指数均涨 +0.034%，
+    # 净流出<0 的日子次日均涨 −0.040%，差值 +0.074%/天，方向一致但幅度微弱。
+    # 属「锦上添花」的弱信号，不是「雪中送炭」的强信号，默认关。
+    "sent_flow_gate": 0,
     # 已废弃：调仓周期。回测现在**每天**扫描空缺仓位，与模拟盘（`paper.py`
     # 的 `_next_plans` 每天跑一次）保持同一套进场规则。保留这个键只是为了让
     # 早先落盘的 params 还能被读进来，不参与撮合、也不再进搜索基因组。
@@ -285,7 +321,7 @@ class Panel:
     __slots__ = ("trade_date", "dates", "codes", "names", "industries", "st",
                  "limit", "bars", "bar", "z", "eligible", "coverage",
                  "pool_size", "universe_size", "min_amount", "dropped_flow",
-                 "bench", "senti")
+                 "bench", "senti", "market_senti", "start", "listed_start")
 
     def __init__(self) -> None:
         self.trade_date: str = ""
@@ -311,6 +347,15 @@ class Panel:
         # 每日市场情绪（见 `_senti_series`）。和 `bench` 一样只存事实不存结论：
         # 阈值是策略参数，不同策略可以取不同档，面板不该提前判死。
         self.senti: list[dict] = []
+        # 全市场每日情绪（见 `_market_senti`）：涨停家数 / 跌停家数 / 涨停占比。
+        # 与 `senti`（600 只池子口径）不同，这是全 A 聚合，情绪择时要用它——
+        # 池子口径的涨停家数被低估一个量级（全市场 50 家 vs 池子 5 家），
+        # 拿池子口径判「情绪冰点」会把正常的交易日都当成冰点。
+        self.market_senti: list[dict] = []
+        # 模拟区间首日在完整日历里的绝对下标，次新股门槛要用它算「已上市天数」。
+        self.start: int = 0
+        # 每只票首根 K 线在完整日历里的绝对下标（无数据的票填极大值，恒不满足门槛）。
+        self.listed_start: list[int] = []
 
     @property
     def n(self) -> int:
@@ -388,11 +433,14 @@ def slice_panel(panel: Panel, lo: int, hi: int) -> Panel:
     sub.universe_size = panel.universe_size
     sub.min_amount = panel.min_amount
     sub.dropped_flow = panel.dropped_flow
+    sub.start = panel.start
+    sub.listed_start = panel.listed_start
     # 基准必须一起带过去：`_regime_ok` 靠它判断牛熊，不复制的话切片面板里
     # `panel.bench` 是空列表，择时静默失效——样本外验证跑出来的就成了
     # 「没有择时」的成绩，和全样本口径不一致。
     sub.bench = panel.bench
     sub.senti = panel.senti[lo:hi]
+    sub.market_senti = panel.market_senti[lo:hi]
     return sub
 
 
@@ -417,14 +465,15 @@ def _build(engine, days: int, max_codes: int, min_amount: float,
     pos = {d: i for i, d in enumerate(calendar)}
     start = max(0, len(calendar) - days)
     panel.dates = calendar[start:]
+    panel.start = start
     n_cal = len(calendar)
 
     if allow is None:
-        codes = _pool_codes(engine, panel.dates[0], max_codes)
+        codes = _pool_codes(engine, calendar[0], panel.dates[0], max_codes)
     else:
         # SQL 的 LIMIT 排在筛板块之前，直接筛完只剩一半池子（主板约占六成），
         # 所以先多取几倍再截到 max_codes——池子大小不变，才和不过滤时可比
-        raw = _pool_codes(engine, panel.dates[0], max_codes * 3)
+        raw = _pool_codes(engine, calendar[0], panel.dates[0], max_codes * 3)
         codes = [c for c in raw if buyable(c, allow)][:max_codes]
     panel.pool_size = len(codes)
 
@@ -448,27 +497,32 @@ def _build(engine, days: int, max_codes: int, min_amount: float,
 
     # 日期 → 代码 → bar 下标
     panel.bar = [[-1] * len(codes) for _ in range(len(panel.dates))]
+    panel.listed_start = [bars["listed_start"] for bars in panel.bars]
     for ci, bars in enumerate(panel.bars):
         for p, d in enumerate(bars["date_idx"]):
             if 0 <= d < len(panel.dates):
                 panel.bar[d][ci] = p
 
-    # 当日是否有资格进候选：有 K 线、没有 ST、成交额过门槛
+    # 当日是否有资格进候选：有 K 线、没有 ST、成交额过门槛、上市满门槛日
     panel.eligible = []
     for d in range(len(panel.dates)):
         row = []
         for ci in range(len(codes)):
             p = panel.bar[d][ci]
-            ok = p >= 0 and not panel.st[ci] and panel.bars[ci]["amt"][p] >= min_amount
+            listed_ok = (panel.start + d) - panel.listed_start[ci] + 1 >= MIN_LISTED_BARS
+            ok = (p >= 0 and not panel.st[ci] and listed_ok
+                  and panel.bars[ci]["amt"][p] >= min_amount)
             row.append(ok)
         panel.eligible.append(row)
 
     # 先补行业联动（跨票聚合），再算 z 值——顺序不能反：z 值要标准化
     # 的就是联动因子本身，先算 z 会把它们当成恒为 0 的常数。
     _fill_industry(panel)
+    _fill_industry_flow(engine, panel)
     _cross_section(panel)
     panel.bench = _bench_series(engine, len(panel.dates))
     panel.senti = _senti_series(panel)
+    panel.market_senti = _market_senti(engine, panel.dates)
     return panel
 
 
@@ -503,23 +557,93 @@ def _senti_series(panel: Panel) -> list[dict]:
     return out
 
 
-def _pool_codes(engine, since: str, max_codes: int) -> list[str]:
-    """历史股票池：**区间内日均成交额**前 N。
+def _market_senti(engine, dates: list[str]) -> list[dict]:
+    """全市场每日情绪：涨停家数 / 跌停家数 / 涨停占比。
 
-    老口径是「按最新成交额取前 N」，等于用今天的信息决定五年前能买什么：
-    最近被炒起来、成交额冲上来的票会自动进池，池子整体被前视偏差抬高，
-    回测自然好看、实盘必然落差。改成区间日均额后，这层偏差基本消掉。
+    与 `_senti_series`（只统计 600 只池子）不同，这里用一条 SQL 从 `daily`
+    表聚合**全 A** 的涨跌停家数。池子口径的涨停家数被低估一个量级，拿它判
+    「情绪冰点」会把正常的交易日都判成冰点，所以情绪择时必须以全市场为准。
 
-    严格口径应该是「当日成交额排名」，但那样每天都要在全 A 里重排，
-    面板要装 5000 多只票的历史，内存撑不住。日均额是折中：
+    涨停阈值按板块区分：主板 10% / 创业板·科创 20% / 北交所 30% / ST 5%，
+    用 `daily` 的复权价（close × adj）算涨跌幅，与回测其余部分同口径。
+
+    数据缺口兜底：某天 `daily` 覆盖不足（停牌/同步中断导致的缺口），
+    该天的情绪标 `complete=False`，择时端据此放行（不因缺数据误伤）。
+    """
+    try:
+        rows = engine.repo.conn.execute(
+            "WITH d AS ("
+            "  SELECT d.code, d.date, d.close * d.adj AS c,"
+            "         p.close * p.adj AS pc, s.board, s.is_st"
+            "  FROM daily d"
+            "  JOIN daily p ON p.code = d.code AND p.date = ("
+            "      SELECT MAX(date) FROM daily x"
+            "      WHERE x.code = d.code AND x.date < d.date)"
+            "  JOIN symbol s ON s.code = d.code"
+            "  WHERE d.adj > 0 AND p.adj > 0 AND p.close > 0"
+            ") "
+            "SELECT date, COUNT(*) AS total,"
+            "  SUM(CASE WHEN is_st = 1 THEN (c/pc - 1) >= 0.048"
+            "           WHEN board IN ('创业板', '科创板') THEN (c/pc - 1) >= 0.198"
+            "           WHEN board = '北交所' THEN (c/pc - 1) >= 0.298"
+            "           ELSE (c/pc - 1) >= 0.098 END) AS up,"
+            "  SUM(CASE WHEN is_st = 1 THEN (c/pc - 1) <= -0.048"
+            "           WHEN board IN ('创业板', '科创板') THEN (c/pc - 1) <= -0.198"
+            "           WHEN board = '北交所' THEN (c/pc - 1) <= -0.298"
+            "           ELSE (c/pc - 1) <= -0.098 END) AS down"
+            " FROM d GROUP BY date"
+        ).fetchall()
+    except Exception:                                       # noqa: BLE001
+        return []
+    by_date: dict[str, dict] = {}
+    for date, total, up, down in rows:
+        by_date[date] = {
+            "up": int(up or 0), "down": int(down or 0),
+            "total": int(total or 0),
+            "ratio": round(int(up or 0) / int(total or 1) * 100, 2),
+            "complete": int(total or 0) >= 4000,
+        }
+    # 全市场主力净流入总额（亿元）：资金择时闸门要用。与涨停家数不同，这是
+    # 「钱的总方向」——净流入为正说明全市场有增量资金，负说明在失血。
+    try:
+        frows = engine.repo.conn.execute(
+            "SELECT date, SUM(main_net) FROM flow "
+            "WHERE date BETWEEN ? AND ? GROUP BY date",
+            (dates[0], dates[-1]),
+        ).fetchall()
+        flow_net: dict[str, float] = {d: float(n or 0.0) / 1e8 for d, n in frows}
+    except Exception:                                       # noqa: BLE001
+        flow_net = {}
+    # 无数据的日子标 complete=False，择时端放行而不是误伤
+    out = []
+    for d in dates:
+        item = by_date.get(d)
+        if item is None:
+            item = {"up": 0, "down": 0, "total": 0, "ratio": 0.0, "complete": False}
+        item["flow_net"] = round(flow_net.get(d, 0.0), 2)
+        out.append(item)
+    return out
+
+
+def _pool_codes(engine, since: str, until: str, max_codes: int) -> list[str]:
+    """历史股票池：**回测起点之前一段窗口**的日均成交额前 N。
+
+    老口径是「按最新成交额取前 N」，等于用今天的信息决定五年前能买什么；
+    改成区间日均额后好一些，但 `since` 若取回测起点，仍然把「回测区间内
+    才放量」的票预先放进历史池——那是把未来的成交额泄露给起点。
+    现在窗口取 `[since, until)`，`until` 是回测起点，只用起点之前已经发生的
+    成交额定池子，与实盘「起点那一刻能知道什么」一致。
+
+    严格口径应该是「每日成交额排名」，但那样每天都要在全 A 里重排，
+    面板要装 5000 多只票的历史，内存撑不住。窗口日均额是折中：
     池子固定，逐日的流动性门槛仍由 `eligible`（amt >= min_amount）把守。
     """
     try:
         rows = engine.repo.conn.execute(
             "SELECT code, AVG(amount) AS a FROM daily "
-            "WHERE date >= ? AND amount > 0 GROUP BY code "
+            "WHERE date >= ? AND date < ? AND amount > 0 GROUP BY code "
             "HAVING a > 0 ORDER BY a DESC LIMIT ?",
-            (since, int(max_codes)),
+            (since, until, int(max_codes)),
         ).fetchall()
     except Exception:                                       # noqa: BLE001
         rows = []
@@ -567,7 +691,7 @@ def _regime_ok(panel, ma: int) -> list[bool] | None:
 
 def _empty_bars() -> dict:
     return {"date_idx": [], "o": [], "h": [], "l": [], "c": [], "amt": [],
-            "pct": [], "atr": [], "f": {}}
+            "pct": [], "atr": [], "f": {}, "listed_start": 10**9}
 
 
 def _code_bars(s: dict, pos: dict[str, int], n_cal: int,
@@ -640,7 +764,8 @@ def _code_bars(s: dict, pos: dict[str, int], n_cal: int,
         f["limit_cnt"][i] = float(run)
 
     return {"date_idx": idx, "o": o, "h": h, "l": l, "c": c, "amt": amt,
-            "pct": pct, "atr": _atr(h, l, c, 14), "f": f}
+            "pct": pct, "atr": _atr(h, l, c, 14), "f": f,
+            "listed_start": idx[0]}
 
 
 def _trim(bars: dict, start: int) -> dict:
@@ -655,6 +780,7 @@ def _trim(bars: dict, start: int) -> dict:
         "c": bars["c"][lo:], "amt": bars["amt"][lo:],
         "pct": bars["pct"][lo:], "atr": bars["atr"][lo:],
         "f": {k: v[lo:] for k, v in bars["f"].items()},
+        "listed_start": bars["listed_start"],
     }
     return out
 
@@ -823,6 +949,82 @@ def _fill_industry(panel: Panel) -> None:
             prev_cnt = cnt
 
 
+def _fill_industry_flow(engine, panel: Panel) -> None:
+    """按「交易日 × 行业」回填资金流入排名因子 `ind_flow_rank` 与 `ind_flow_rank5`。
+
+    与 `_fill_industry` 的「池子口径」不同，这里必须用**全市场**：行业资金
+    流入总额是「全 A 里这个行业的钱」，用 600 只池子去聚合，行业净流入会被
+    低估一个量级，排名失真。数据源是 `flow` 表（已回填 500 天主力净流入），
+    一条 SQL 按 `symbol.industry` 聚合每日各行业的主力净流入总额，再按流入
+    降序排名 → 排名分位（0 = 资金最扎堆的行业，100 = 最被抽血的行业）。
+
+    两个版本：`ind_flow_rank` 是**单日**净流入排名，`ind_flow_rank5` 是
+    **5 日累计**净流入排名。单日流入自相关接近 0（脉冲式），5 日累计能滤掉
+    脉冲、捕捉资金**持续**流入的趋势型行业——这正是「资金扎堆」的本义。
+
+    方向都是 -1（排名分位越小越好）。`ind_flow_rank` 是跨票聚合的连续因子，
+    与 `ind_rank_pct`（个股在行业内排名）是两码事：前者回答「钱在哪个行业」，
+    后者回答「这只票在同行业里排第几」。
+    """
+    n_cal = len(panel.dates)
+    nc = panel.ncodes
+    if not n_cal or not nc:
+        return
+    for ci in range(nc):
+        panel.bars[ci]["f"]["ind_flow_rank"] = [0.0] * len(panel.bars[ci]["c"])
+        panel.bars[ci]["f"]["ind_flow_rank5"] = [0.0] * len(panel.bars[ci]["c"])
+
+    try:
+        rows = engine.repo.conn.execute(
+            "SELECT f.date, s.industry, SUM(f.main_net) "
+            "FROM flow f JOIN symbol s ON s.code = f.code "
+            "WHERE f.date BETWEEN ? AND ? AND s.industry IS NOT NULL AND s.industry != '' "
+            "GROUP BY f.date, s.industry",
+            (panel.dates[0], panel.dates[-1]),
+        ).fetchall()
+    except Exception:                                       # noqa: BLE001
+        return
+    by_date: dict[str, list[tuple[str, float]]] = {}
+    for date, ind, net in rows:
+        by_date.setdefault(date, []).append((ind, float(net or 0.0)))
+    # 单日排名分位
+    rank_by_date: dict[str, dict[str, float]] = {}
+    for date, pairs in by_date.items():
+        ordered = sorted(pairs, key=lambda x: x[1], reverse=True)
+        denom = max(len(ordered) - 1, 1)
+        rank_by_date[date] = {
+            ind: round(i / denom * 100, 2) for i, (ind, _) in enumerate(ordered)
+        }
+    # 5 日累计净流入：滑动窗口求和，再做跨行业排名。累计的是「净流入金额」本身，
+    # 不是排名，排名只在最后一步按累计值重新排。
+    sorted_dates = sorted(by_date.keys())
+    cum_by_date: dict[str, dict[str, float]] = {}
+    for i, date in enumerate(sorted_dates):
+        window = sorted_dates[max(0, i - 4): i + 1]
+        acc: dict[str, float] = {}
+        for wd in window:
+            for ind, net in by_date[wd]:
+                acc[ind] = acc.get(ind, 0.0) + net
+        ordered = sorted(acc.items(), key=lambda x: x[1], reverse=True)
+        denom = max(len(ordered) - 1, 1)
+        cum_by_date[date] = {
+            ind: round(i / denom * 100, 2) for i, (ind, _) in enumerate(ordered)
+        }
+    for d, date in enumerate(panel.dates):
+        ranks = rank_by_date.get(date)
+        if ranks:
+            for ci, ind in enumerate(panel.industries):
+                p = panel.bar[d][ci]
+                if p >= 0 and ind in ranks:
+                    panel.bars[ci]["f"]["ind_flow_rank"][p] = ranks[ind]
+        ranks5 = cum_by_date.get(date)
+        if ranks5:
+            for ci, ind in enumerate(panel.industries):
+                p = panel.bar[d][ci]
+                if p >= 0 and ind in ranks5:
+                    panel.bars[ci]["f"]["ind_flow_rank5"][p] = ranks5[ind]
+
+
 def _cross_section(panel: Panel) -> None:
     """每个交易日、每个因子在**当日可交易池**上的 z 值。
 
@@ -911,8 +1113,10 @@ def run_backtest(engine, spec: dict | None = None, panel: Panel | None = None,
     # 于是 squeeze 的 stop_atr 1.5 / time_stop 6 在回测里全是 DEFAULTS 的
     # 2.2 / 20——模拟盘按 6 天走、回测按 20 天走，同一条策略两本账。
     for key in ("top_n", "max_per_industry", "pool_limit_min", "pool_limit_max",
-                "sent_min_top",
-                "market_ma", "stop_atr", "tp1_atr", "tp2_atr", "time_stop"):
+                "sent_min_top", "sent_min_up", "sent_max_down", "sent_cool_off",
+                "sent_flow_gate",
+                "market_ma", "stop_atr", "tp1_atr", "tp2_atr", "time_stop",
+                "max_weight"):
         value = spec.get(key)
         if value is not None:
             cfg[key] = value
@@ -1140,6 +1344,9 @@ def run_backtest(engine, spec: dict | None = None, panel: Panel | None = None,
             if (equity_now - cash) / equity_now > MAX_GROSS:
                 continue
             weight = min(1.0 / cfg["top_n"], single_cap(cfg["top_n"]))
+            mw = cfg.get("max_weight")
+            if mw is not None:
+                weight = min(weight, float(mw))
             # 择时降仓：大盘弱时每笔预算折半，而不是完全不开新仓。
             # 不能用 `or 1.0`：择时把 scale 压到 0 时，`0.0 or 1.0` 会变回满仓，
             # 「弱势空仓」这条规则就静默失效了（踩过一次）。
@@ -1588,11 +1795,33 @@ def _select(panel: Panel, d: int, weights: dict[str, float], cfg: dict,
     """
     if limit <= 0:
         return []
-    # 情绪闸门：冰点日不挂新单。已持仓的票照常按止损止盈走完，
+    # 情绪闸门（两级）：冰点日不挂新单。已持仓的票照常按止损止盈走完，
     # 这里只影响「今天该不该开新仓」。
+    # ① `sent_min_top`：打板用的池子口径最高连板门槛（见 DEFAULTS）。
     min_top = float(cfg.get("sent_min_top") or 0)
     if panel.senti and min_top and panel.senti[d]["top"] < min_top:
         return []
+    # ② `sent_min_up` / `sent_max_down`：**全市场**情绪门槛，牛熊都适用。
+    # 赚钱效应看的是「全 A 涨停多少家、跌停多少家」，不是池子里那 600 只。
+    # 情绪冰点（涨停少 / 跌停多）时资金不在场内接力，再好的选股信号也没人接；
+    # 反过来，哪怕指数还在跌，只要情绪回暖、涨停家数回升，就有结构性机会。
+    ms = panel.market_senti[d] if d < len(panel.market_senti) else None
+    if ms and ms.get("complete"):
+        min_up = float(cfg.get("sent_min_up") or 0)
+        max_down = float(cfg.get("sent_max_down") or 0)
+        if min_up and ms["up"] < min_up:
+            return []
+        if max_down and ms["down"] >= max_down:
+            return []
+        # 情绪降温：当日涨停家数较前一交易日收缩。看的是「方向」不是「水平」。
+        if cfg.get("sent_cool_off"):
+            prev = panel.market_senti[d - 1] if d > 0 else None
+            if prev and prev.get("complete") and ms["up"] < prev["up"]:
+                return []
+        # 资金流向闸门：全市场主力净流入总额低于阈值不开新仓。
+        flow_gate = float(cfg.get("sent_flow_gate") or 0)
+        if flow_gate and ms.get("flow_net", 0.0) < flow_gate:
+            return []
     held = held or set()
     row_ok = panel.eligible[d]
     zs = {k: panel.z[k][d] for k in weights if k in panel.z}
@@ -1756,8 +1985,10 @@ def _report(panel: Panel, spec: dict, cfg: dict, weights: dict, dropped: list,
     holdings.sort(key=lambda r: r["pnl"], reverse=True)
 
     notes = list(notes)
-    notes.append(f"股票池：按区间日均成交额取前 {panel.pool_size} 只（全市场 {panel.universe_size} 只）；"
-                 f"当日成交额低于 {panel.min_amount / 1e4:.0f} 万的不进候选")
+    notes.append(f"股票池：按回测起点之前 {WARMUP} 个交易日的日均成交额取前 {panel.pool_size} 只"
+                 f"（全市场 {panel.universe_size} 只，起点之后才放量的票不会预先进池）；"
+                 f"当日成交额低于 {panel.min_amount / 1e4:.0f} 万的不进候选；"
+                 f"上市满 {MIN_LISTED_BARS} 个交易日的次新股才进候选")
     notes.append("成交价 = 信号次日开盘价（含 5‱ 滑点），不用收盘价成交，避免未来函数")
     # 择时必须在备注里说清楚：仓位常年 35~45% 会让人以为是信号不够，
     # 实际是「弱势只做抱团 + 半仓」，两种情况的风险完全不同。
@@ -1832,7 +2063,7 @@ def _report(panel: Panel, spec: dict, cfg: dict, weights: dict, dropped: list,
         "universe": {
             "pool": panel.pool_size, "universe_size": panel.universe_size,
             "min_amount": panel.min_amount,
-            "note": f"按区间日均成交额取前 {panel.pool_size} 只",
+            "note": f"按回测起点之前 {WARMUP} 日日均成交额取前 {panel.pool_size} 只",
         },
         "params": {
             "top_n": cfg["top_n"], "max_per_industry": cfg["max_per_industry"],
