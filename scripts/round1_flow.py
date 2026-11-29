@@ -192,7 +192,7 @@ def main() -> int:
         _log(f"  graduate {sid}: {gv.get('action')} — {gv.get('reason')}")
 
     summary["elapsed_sec"] = round(time.monotonic() - t0, 1)
-    out = ROOT / "data" / "round2_summary.json"
+    out = ROOT / "data" / "round7_summary.json"
     out.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     _log(f"=== 完成 {summary['elapsed_sec']}s → {out} ===")
     print(json.dumps(summary, ensure_ascii=False, indent=2), flush=True)
