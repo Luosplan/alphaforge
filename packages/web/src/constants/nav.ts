@@ -18,6 +18,7 @@ export const NAV_ITEMS: NavItem[] = [
   { name: 'overview', to: '/', label: '总览', icon: 'overview' },
   { name: 'market', to: '/market', label: '行情', icon: 'market' },
   { name: 'hotspot', to: '/hotspot', label: '热点', icon: 'hotspot' },
+  { name: 'lhb', to: '/lhb', label: '龙虎榜', short: '龙虎', icon: 'lhb' },
   { name: 'screener', to: '/screener', label: '选股', icon: 'screener' },
   { name: 'portfolio', to: '/portfolio', label: '持仓', icon: 'portfolio' },
   { name: 'lab', to: '/lab', label: '策略', icon: 'lab' },

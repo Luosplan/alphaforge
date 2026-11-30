@@ -5,6 +5,7 @@ const routes = [
   { path: '/', name: 'overview', component: () => import('@/views/OverviewView.vue'), meta: { title: '总览', icon: 'DataBoard' } },
   { path: '/market', name: 'market', component: () => import('@/views/MarketView.vue'), meta: { title: '行情', icon: 'TrendCharts' } },
   { path: '/hotspot', name: 'hotspot', component: () => import('@/views/HotspotView.vue'), meta: { title: '热点', icon: 'Sunny' } },
+  { path: '/lhb', name: 'lhb', component: () => import('@/views/LhbView.vue'), meta: { title: '龙虎榜', icon: 'Histogram' } },
   { path: '/screener', name: 'screener', component: () => import('@/views/ScreenerView.vue'), meta: { title: '选股', icon: 'Filter' } },
   { path: '/portfolio', name: 'portfolio', component: () => import('@/views/PortfolioView.vue'), meta: { title: '持仓', icon: 'Wallet' } },
   { path: '/lab', name: 'lab', component: () => import('@/views/LabView.vue'), meta: { title: '策略', icon: 'MagicStick' } },

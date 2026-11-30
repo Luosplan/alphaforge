@@ -56,6 +56,8 @@ import type {
   HotspotData,
   HotLines,
   SectorStocks,
+  LhbData,
+  LhbStockDetail,
 } from '@/types'
 
 export const api = {
@@ -95,6 +97,12 @@ export const api = {
     http.get<Quote[]>('/market/ranking', { params: { kind, limit } }),
   sectorFlow: (limit = 12) => http.get<SectorFlow[]>('/market/sector-flow', { params: { limit } }),
   stockFlow: (code: string) => http.get<Record<string, unknown>>('/market/stock-flow', { params: { code } }),
+  /** 龙虎榜：资金净流向 / 流向板块 / 上榜个股 */
+  lhb: (date?: string) =>
+    http.get<LhbData>('/market/lhb', { params: date ? { date } : {} }),
+  /** 单票龙虎榜买卖席位 */
+  lhbStock: (code: string, date?: string) =>
+    http.get<LhbStockDetail>('/market/lhb/stock', { params: date ? { code, date } : { code } }),
   indices: () => http.get<IndexQuote[]>('/market/indices'),
   globalIndices: () => http.get<GlobalIndexBook>('/market/global-indices'),
   indexDetail: (code: string, days = 120) =>

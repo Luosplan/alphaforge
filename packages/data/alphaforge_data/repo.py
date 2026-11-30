@@ -969,6 +969,101 @@ class Repo:
         )
         self.conn.commit()
 
+    # ------------------------------------------------------------------ 龙虎榜
+    def lhb_dates(self, limit: int = 30) -> list[str]:
+        rows = self.conn.execute(
+            "SELECT DISTINCT date FROM lhb ORDER BY date DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [r[0] for r in rows]
+
+    def lhb_has(self, date: str) -> bool:
+        row = self.conn.execute(
+            "SELECT 1 FROM lhb WHERE date=? LIMIT 1", (date[:10],)
+        ).fetchone()
+        return bool(row)
+
+    def lhb_replace(self, date: str, stocks: list[dict], seats: list[dict]) -> int:
+        """整日覆盖写入。上游当日榜单会盘后修订，增量合并会留脏数据。"""
+        day = date[:10]
+        conn = self.conn
+        conn.execute("DELETE FROM lhb WHERE date=?", (day,))
+        conn.execute("DELETE FROM lhb_seat WHERE date=?", (day,))
+        if stocks:
+            conn.executemany(
+                "INSERT INTO lhb(code, date, reason, name, close, change_pct, "
+                "net_amt, buy_amt, sell_amt, deal_amt, amount, net_ratio, deal_ratio, turnover) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                [
+                    (
+                        s["code"], day, s.get("reason") or "", s.get("name") or "",
+                        s.get("close"), s.get("change_pct"),
+                        float(s.get("net_amt") or 0), float(s.get("buy_amt") or 0),
+                        float(s.get("sell_amt") or 0), float(s.get("deal_amt") or 0),
+                        float(s.get("amount") or 0), s.get("net_ratio"),
+                        s.get("deal_ratio"), s.get("turnover"),
+                    )
+                    for s in stocks
+                ],
+            )
+        if seats:
+            conn.executemany(
+                "INSERT INTO lhb_seat(code, date, reason, seat_name, "
+                "buy_amt, sell_amt, net_amt, seat_type) VALUES(?,?,?,?,?,?,?,?)",
+                [
+                    (
+                        s["code"], day, s.get("reason") or "", s["seat_name"],
+                        float(s.get("buy_amt") or 0), float(s.get("sell_amt") or 0),
+                        float(s.get("net_amt") or 0), s.get("seat_type") or "营业部",
+                    )
+                    for s in seats
+                ],
+            )
+        conn.commit()
+        return len(stocks)
+
+    def lhb_stocks(self, date: str) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT code, name, reason, close, change_pct, net_amt, buy_amt, sell_amt, "
+            "deal_amt, amount, net_ratio, deal_ratio, turnover "
+            "FROM lhb WHERE date=? ORDER BY net_amt DESC",
+            (date[:10],),
+        ).fetchall()
+        return [
+            {
+                "code": r[0], "name": r[1], "reason": r[2],
+                "close": r[3], "change_pct": r[4],
+                "net_amt": float(r[5] or 0), "buy_amt": float(r[6] or 0),
+                "sell_amt": float(r[7] or 0), "deal_amt": float(r[8] or 0),
+                "amount": float(r[9] or 0),
+                "net_ratio": float(r[10]) if r[10] is not None else None,
+                "deal_ratio": float(r[11]) if r[11] is not None else None,
+                "turnover": float(r[12]) if r[12] is not None else None,
+            }
+            for r in rows
+        ]
+
+    def lhb_seats(self, date: str, code: str | None = None) -> list[dict]:
+        if code:
+            rows = self.conn.execute(
+                "SELECT code, reason, seat_name, buy_amt, sell_amt, net_amt, seat_type "
+                "FROM lhb_seat WHERE date=? AND code=? ORDER BY net_amt DESC",
+                (date[:10], code),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT code, reason, seat_name, buy_amt, sell_amt, net_amt, seat_type "
+                "FROM lhb_seat WHERE date=? ORDER BY net_amt DESC",
+                (date[:10],),
+            ).fetchall()
+        return [
+            {
+                "code": r[0], "reason": r[1], "seat_name": r[2],
+                "buy_amt": float(r[3] or 0), "sell_amt": float(r[4] or 0),
+                "net_amt": float(r[5] or 0), "seat_type": r[6] or "营业部",
+            }
+            for r in rows
+        ]
+
 
 _BOOL_COLS = frozenset({
     "limit_up", "above_ma20", "ma_bull", "macd_gold", "boll_break",

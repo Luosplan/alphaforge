@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from alphaforge_core.indicators import compute_all
 from alphaforge_engine import hotspot as hotspot_engine
+from alphaforge_engine import lhb as lhb_engine
 from alphaforge_engine.panorama import global_book, index_book, market_temperature
 from alphaforge_engine.profile import company_profile
 from alphaforge_engine.signal import active_plans
@@ -215,6 +216,25 @@ def hotspot(request: Request,
 @router.get("/stock-flow")
 def stock_flow(request: Request, code: str = Query(..., description="代码")):
     return ok(market().stock_flow(code))
+
+
+@router.get("/lhb")
+def lhb(request: Request, date: str | None = Query(None, description="交易日 YYYY-MM-DD")):
+    """龙虎榜：资金净流向、流向板块、上榜个股。
+
+    库里没有当日数据时现拉东财并存档。金额统一亿元。
+    """
+    return ok(lhb_engine.build(market(), date=date))
+
+
+@router.get("/lhb/stock")
+def lhb_stock(
+    request: Request,
+    code: str = Query(..., description="代码"),
+    date: str | None = Query(None, description="交易日 YYYY-MM-DD"),
+):
+    """单票龙虎榜席位：买入前十 / 卖出前十。"""
+    return ok(lhb_engine.stock_detail(market(), code, date=date))
 
 
 @router.get("/stock/{code}/profile")

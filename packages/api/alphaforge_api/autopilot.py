@@ -495,7 +495,8 @@ class Autopilot:
             # 每一步单独 try：资金流被限流不该连带把复盘和进化一起跳过。
             for label, call in (("同步日线", syncer.step_daily),
                                 ("同步资金流", syncer.step_flow),
-                                ("同步指数", syncer.step_index)):
+                                ("同步指数", syncer.step_index),
+                                ("同步龙虎榜", syncer.step_lhb)):
                 t0 = time.time()
                 try:
                     rows = call()

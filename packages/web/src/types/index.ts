@@ -1317,6 +1317,82 @@ export interface HotspotData {
   advice?: string
 }
 
+/** 龙虎榜：金额统一亿元 */
+export interface LhbSummary {
+  count: number
+  listings: number
+  net_buy: number
+  net_sell: number
+  net_total: number
+  inst_net: number
+  north_net: number
+  dept_net: number
+}
+
+export interface LhbSectorStock {
+  code: string
+  name: string
+  net_amt: number
+  change_pct: number | null
+}
+
+export interface LhbSector {
+  name: string
+  net_amt: number
+  count: number
+  stocks: LhbSectorStock[]
+}
+
+export interface LhbStock {
+  code: string
+  name: string
+  industry: string
+  reason: string
+  close: number | null
+  change_pct: number | null
+  net_amt: number
+  buy_amt: number
+  sell_amt: number
+  deal_amt: number
+  net_ratio: number | null
+  deal_ratio: number | null
+  turnover: number | null
+}
+
+export interface LhbData {
+  date: string | null
+  available: boolean
+  dates: string[]
+  summary: LhbSummary
+  sectors: LhbSector[]
+  stocks: LhbStock[]
+}
+
+export interface LhbSeat {
+  seat_name: string
+  seat_type: string
+  buy_amt: number
+  sell_amt: number
+  net_amt: number
+  reason: string
+}
+
+export interface LhbStockDetail {
+  date: string | null
+  code: string
+  name: string
+  industry: string
+  listings: Array<{
+    reason: string
+    change_pct: number | null
+    net_amt: number
+    buy_amt: number
+    sell_amt: number
+  }>
+  buy: LhbSeat[]
+  sell: LhbSeat[]
+}
+
 /** 盘中盯盘的一条标的判定 */
 export interface WatchItem {
   code: string

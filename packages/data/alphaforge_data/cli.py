@@ -21,7 +21,7 @@ from .repo import Repo
 from .sync import Syncer
 
 STEPS = ["universe", "fundamentals", "bonus", "daily", "flow", "index",
-         "factor", "sector"]
+         "factor", "sector", "lhb"]
 
 
 def _print(msg: str) -> None:

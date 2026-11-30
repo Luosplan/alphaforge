@@ -233,6 +233,43 @@ DDL: tuple[str, ...] = (
         updated       TEXT NOT NULL
     ) WITHOUT ROWID
     """,
+    # ---------------------------------------------------------------- 龙虎榜
+    # 上榜是「代码 × 日期 × 上榜原因」三维：同一只票同一天可能因涨幅偏离
+    # 和换手率各上一次，净买额彼此独立，不能按 code+date 去重。
+    """
+    CREATE TABLE IF NOT EXISTS lhb (
+        code       TEXT NOT NULL,
+        date       TEXT NOT NULL,
+        reason     TEXT NOT NULL DEFAULT '',
+        name       TEXT NOT NULL DEFAULT '',
+        close      REAL,
+        change_pct REAL,
+        net_amt    REAL NOT NULL DEFAULT 0,   -- 龙虎榜净买额（元）
+        buy_amt    REAL NOT NULL DEFAULT 0,
+        sell_amt   REAL NOT NULL DEFAULT 0,
+        deal_amt   REAL NOT NULL DEFAULT 0,   -- 榜成交额
+        amount     REAL NOT NULL DEFAULT 0,   -- 全日成交额
+        net_ratio  REAL,                      -- 净买额占成交额 %
+        deal_ratio REAL,                      -- 榜成交占全日 %
+        turnover   REAL,
+        PRIMARY KEY (code, date, reason)
+    ) WITHOUT ROWID
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_lhb_date ON lhb(date)",
+    """
+    CREATE TABLE IF NOT EXISTS lhb_seat (
+        code       TEXT NOT NULL,
+        date       TEXT NOT NULL,
+        reason     TEXT NOT NULL DEFAULT '',
+        seat_name  TEXT NOT NULL,
+        buy_amt    REAL NOT NULL DEFAULT 0,
+        sell_amt   REAL NOT NULL DEFAULT 0,
+        net_amt    REAL NOT NULL DEFAULT 0,
+        seat_type  TEXT NOT NULL DEFAULT '营业部',  -- 机构 / 北向 / 营业部
+        PRIMARY KEY (code, date, reason, seat_name)
+    ) WITHOUT ROWID
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_lhb_seat_date ON lhb_seat(date)",
     # ---------------------------------------------------------------- 同步日志
     """
     CREATE TABLE IF NOT EXISTS sync_run (

@@ -54,6 +54,8 @@ STEP_LABELS = {
     "flow": "资金流",
     "index": "指数",
     "factor": "因子",
+    "sector": "概念板块",
+    "lhb": "龙虎榜",
     "starting": "启动中",
 }
 
@@ -138,7 +140,7 @@ def status(request: Request):
 @router.post("/sync")
 def sync(
     request: Request,
-    only: str = Query("all", description="all / universe / fundamentals / bonus / daily / flow / index / factor / sector"),
+    only: str = Query("all", description="all / universe / fundamentals / bonus / daily / flow / index / factor / sector / lhb"),
     workers: int = Query(24, ge=1, le=48),
     force: bool = Query(False, description="忽略「今天已同步」判定，强制重跑每一步"),
 ):
@@ -165,7 +167,7 @@ def sources(request: Request):
              "host": "vip.stock.finance.sina.com.cn, money.finance.sina.com.cn"},
             {"name": "新浪行情", "role": "实时报价（个股 + 指数，盘中 3 秒） / 当日分时（20 秒）",
              "host": "hq.sinajs.cn, quotes.sina.cn"},
-            {"name": "东方财富", "role": "ROE / 二级行业分类 / 分红送配 / 指数成分",
+            {"name": "东方财富", "role": "ROE / 二级行业分类 / 分红送配 / 指数成分 / 龙虎榜",
              "host": "datacenter-web.eastmoney.com"},
         ],
         "notes": [

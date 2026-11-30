@@ -69,6 +69,7 @@ STEP_WEIGHT: dict[str, float] = {
     "index": 1,
     "factor": 3,
     "sector": 1,
+    "lhb": 1,
 }
 
 _SUFFIX = {"6": "SH", "0": "SZ", "3": "SZ", "4": "BJ", "8": "BJ", "9": "BJ"}
@@ -190,7 +191,7 @@ class Syncer:
         用户明确点「同步标的名单」就是要重跑一遍，不该被缓存挡回去。
         """
         order = ["universe", "fundamentals", "bonus", "daily", "flow", "index",
-                 "factor", "sector"]
+                 "factor", "sector", "lhb"]
         wanted = order if not steps or steps == "all" else (
             [steps] if isinstance(steps, str) else [s for s in order if s in set(steps)]
         )
@@ -1061,6 +1062,34 @@ class Syncer:
         self.repo._sector_stamp = None                  # 让下一次读重新建索引
         self.log(f"[sector] {len(cats)} 个概念，补 {len(todo)} 个成员映射，共 {added} 条")
         return added
+
+    def step_lhb(self, run_id: int = 0, *, days: int = 5) -> int:
+        """龙虎榜：最近 N 个交易日的上榜个股 + 席位明细。
+
+        榜单是盘后才出齐的（约 18:00），盘中拉会拿到不完整的前一日缓存；
+        因此默认按库里已有交易日回溯，而不是按日历「今天」。
+        """
+        dates = self.repo.trading_dates(max(days, 1) + 2)
+        if not dates:
+            self.log("[lhb] 尚无交易日，跳过")
+            return 0
+        want = dates[-days:]
+        total = 0
+        for i, day in enumerate(want, 1):
+            self.emit("lhb", i - 1, len(want), message=f"龙虎榜 {day}")
+            try:
+                stocks = em.lhb_list(day)
+                seats = em.lhb_seats(day)
+            except Exception as exc:                       # noqa: BLE001
+                self.log(f"[lhb] {day} 失败：{type(exc).__name__}: {exc}")
+                continue
+            n = self.repo.lhb_replace(day, stocks, seats)
+            total += n
+            self.log(f"[lhb] {day} {n} 只 / {len(seats)} 席位")
+        self.emit("lhb", len(want), len(want), message="龙虎榜完成")
+        dbm.set_meta(self.repo.conn, "lhb_sync",
+                     dt.datetime.now().isoformat(timespec="seconds"))
+        return total
 
     def step_factor(self, run_id: int = 0, *, trade_date: str | None = None) -> int:
         conn = self.repo.conn

@@ -49,6 +49,8 @@ const stepLabel: Record<string, string> = {
   flow: '资金流',
   index: '指数',
   factor: '因子',
+  sector: '概念板块',
+  lhb: '龙虎榜',
   starting: '启动中',
 }
 

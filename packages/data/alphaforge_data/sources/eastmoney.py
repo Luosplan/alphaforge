@@ -555,3 +555,107 @@ def limit_down_pool(date: str) -> list[dict]:
         except (TypeError, ValueError):
             continue
     return out
+
+
+# ------------------------------------------------------------------ 龙虎榜
+#
+# 两个报表各干一件事：`RPT_DAILYBILLBOARD_DETAILSNEW` 给上榜个股与净买额，
+# `RPT_OPERATEDEPT_TRADE_DETAILS` 给买卖席位明细。都是 datacenter 通道，
+# 一天就百来只票 / 几百个席位，不会撞到 push2 的整机限频。
+#
+# 同一只票同一天可能因多条原因上榜（涨幅偏离 + 换手率），金额彼此独立，
+# 落库时按 (code, date, reason) 存；板块汇总时对每只票只取 |净额| 最大的
+# 那一条，避免把同一笔资金加两遍。
+
+_STOCK_TYPE = "058001001"  # A 股；可转债等其它品种当天也会进榜，这里滤掉
+
+
+def _lhb_code(row: dict) -> str:
+    sec = str(row.get("SECUCODE") or "").upper()
+    if "." in sec:
+        return sec
+    raw = str(row.get("SECURITY_CODE") or "")
+    if not raw:
+        return ""
+    from alphaforge_core.universe import exchange_of
+    return f"{raw}.{exchange_of(raw)}"
+
+
+def _seat_type(name: str) -> str:
+    if "机构专用" in name:
+        return "机构"
+    if "股通专用" in name or "沪股通" in name or "深股通" in name:
+        return "北向"
+    return "营业部"
+
+
+def lhb_list(date: str) -> list[dict]:
+    """某日龙虎榜个股（仅 A 股）。金额单位：元。"""
+    day = str(date)[:10]
+    rows = _dc("RPT_DAILYBILLBOARD_DETAILSNEW", {
+        "filter": _q(f"(TRADE_DATE='{day}')"),
+        "sortColumns": "BILLBOARD_NET_AMT",
+        "sortTypes": "-1",
+    }, page_size=500)
+    out: list[dict] = []
+    for r in rows:
+        # 可转债 / 基金也会进榜；类型码优先，代码段兜底
+        typ = str(r.get("SECURITY_TYPE_CODE") or "")
+        if typ and typ != _STOCK_TYPE:
+            continue
+        code = _lhb_code(r)
+        num = code.split(".")[0] if code else ""
+        if not code or num.startswith(("11", "12")):
+            continue
+        reason = str(r.get("EXPLANATION") or r.get("EXPLAIN") or "").strip()
+        out.append({
+            "code": code,
+            "name": str(r.get("SECURITY_NAME_ABBR") or "").strip(),
+            "date": day,
+            "reason": reason,
+            "close": round(_num(r.get("CLOSE_PRICE")), 2),
+            "change_pct": round(_num(r.get("CHANGE_RATE")), 2),
+            "net_amt": _num(r.get("BILLBOARD_NET_AMT")),
+            "buy_amt": _num(r.get("BILLBOARD_BUY_AMT")),
+            "sell_amt": _num(r.get("BILLBOARD_SELL_AMT")),
+            "deal_amt": _num(r.get("BILLBOARD_DEAL_AMT")),
+            "amount": _num(r.get("ACCUM_AMOUNT")),
+            "net_ratio": round(_num(r.get("DEAL_NET_RATIO")), 2),
+            "deal_ratio": round(_num(r.get("DEAL_AMOUNT_RATIO")), 2),
+            "turnover": round(_num(r.get("TURNOVERRATE")), 2),
+        })
+    return out
+
+
+def lhb_seats(date: str) -> list[dict]:
+    """某日龙虎榜全部席位明细。金额单位：元。"""
+    day = str(date)[:10]
+    rows = _dc("RPT_OPERATEDEPT_TRADE_DETAILS", {
+        "filter": _q(f"(TRADE_DATE='{day}')"),
+        "sortColumns": "NET_AMT",
+        "sortTypes": "-1",
+    }, page_size=500)
+    out: list[dict] = []
+    for r in rows:
+        code = _lhb_code(r)
+        if not code:
+            continue
+        num = code.split(".")[0]
+        if num.startswith(("11", "12")):
+            continue
+        seat = str(r.get("OPERATEDEPT_NAME") or r.get("ORG_NAME_ABBR") or "").strip()
+        if not seat:
+            continue
+        reason = str(r.get("EXPLANATION") or "").strip()
+        out.append({
+            "code": code,
+            "name": str(r.get("SECURITY_NAME_ABBR") or "").strip(),
+            "date": day,
+            "reason": reason,
+            "seat_name": seat,
+            "buy_amt": _num(r.get("ACT_BUY")),
+            "sell_amt": _num(r.get("ACT_SELL")),
+            "net_amt": _num(r.get("NET_AMT")),
+            "seat_type": _seat_type(seat),
+        })
+    return out

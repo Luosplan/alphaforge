@@ -22,7 +22,7 @@
 | UI | Element Plus 2.8 | 仅取基础控件，样式由自有设计令牌接管 |
 | 状态 | Pinia 2 | 单 store + `device` 断点状态 |
 | 图表 | ECharts 5 | canvas 渲染，`ResizeObserver` 自动 resize |
-| 行情库 | SQLite（WAL） | `data/alphaforge.db`，11 张表，因子宽表落盘 |
+| 行情库 | SQLite（WAL） | `data/alphaforge.db`，含龙虎榜等表，因子宽表落盘 |
 | 用户数据 | JSON 文件 + 原子写入 | `data/store.json`，`os.replace` 保证不写半截 |
 
 ### 为什么不用 pandas
@@ -43,6 +43,7 @@ Docker 镜像从 ~900MB 降到 ~180MB，也避免二进制 wheel 与 Python 版�
 | ROE + 东财二级行业        | 东财 `datacenter` `RPT_LICO_FN_CPD`        | 新股补行业，否则 7 天一次 |
 | 分红送配（复权因子 + 股息率）    | 东财 `datacenter` `RPT_SHAREBONUS_DET`     | 事件落库，每日增量 7 天  |
 | 指数成分股               | 东财 `datacenter` `RPT_INDEX_TS_COMPONENT` | 每次同步           |
+| **龙虎榜（上榜个股 + 席位）** | **东财** `RPT_DAILYBILLBOARD_DETAILSNEW` / `RPT_OPERATEDEPT_TRADE_DETAILS` | **盘后日更** |
 | **实时报价（个股 + 指数）**   | **新浪** `hq.sinajs.cn` **批量**             | **盘中 3 秒**     |
 | **当日分时（逐分钟 + 均价线）** | **新浪** `CN_MinlineService`               | **盘中 20 秒**    |
 | **涨停原因与题材催化**      | **同花顺** `limit_up_pool` / `block_top`     | **盘中 5 分钟**    |
@@ -79,12 +80,12 @@ alphaforge/
 │   │       └── schemas.py          # Envelope / Bar / Quote / Zone / PlanCard …
 │   ├── data/                       # 数据层（只依赖 core，不认识业务）
 │   │   └── alphaforge_data/
-│   │       ├── schema.py           # 11 张表 DDL + 34 列因子清单
+│   │       ├── schema.py           # 表 DDL + 34 列因子清单
 │   │       ├── db.py               # 连接池（线程本地）、WAL、meta
 │   │       ├── sources/            # base（限速/重试/解压）/ sina / tencent / eastmoney
 │   │       ├── factors.py          # 一只票 → 一行 34 因子
 │   │       ├── repo.py             # engine 的唯一数据入口
-│   │       ├── sync.py             # 8 步编排：名单/财报/分红/日线/资金流/指数/因子/板块
+│   │       ├── sync.py             # 同步编排：名单/财报/分红/日线/资金流/指数/因子/板块/龙虎榜
 │   │       └── cli.py              # sync / status / query
 │   ├── engine/                     # 计算引擎（只依赖 core + data）
 │   │   └── alphaforge_engine/
@@ -174,6 +175,7 @@ core  ←  data  ←  engine  ←  api  →  web
 | M08 绩效分析 | `core/metrics.py` + `PortfolioView` | ✅ P1 完成 | 年化、波动、回撤、夏普、索提诺、卡玛、回撤持续天数 |
 | M09 净值曲线 | `portfolio.equity_curve` | ✅ P1 完成 | 按建仓日回放，与「市值 − 成本」口径对齐；归一化对比沪深 300 |
 | M10 板块资金 | `market.sector_flow` / `stock_flow` | ✅ P1 完成 | 近似口径（超大单 + 大单），日 / 5 / 10 / 20 日 |
+| M07 龙虎榜 | `lhb` / `GET /market/lhb` | ✅ P1 完成 | 上榜个股、行业流向、机构/北向/营业部席位 |
 | M11 全局搜索 | `market.search` + `GlobalSearch.vue` | ✅ P1 完成 | 代码 / 名称 / 拼音首字母 / 全拼 / 行业，相关度排序，⌘K 唤起 |
 | M12 消息与告警 | `OverviewView` 风控提示区 | 🟡 P2 简化 | 仅页面内提示，无推送通道 |
 | M13 回测 | `engine/backtest.py` + `LabView` | ✅ P1 完成 | 250 日面板重放、次日开盘成交、ATR 三档止盈止损、净值/交易/持仓明细；口径见「实验室」一节 |
@@ -539,6 +541,8 @@ node scripts/shots.cjs "/overview,/market" 1440x1000 tag   # 分区截图
 | GET | `/market/ranking?kind=` | 涨幅 / 跌幅 / 成交额 / 换手榜 |
 | GET | `/market/sector-flow` | 板块资金 |
 | GET | `/market/stock-flow?code=` | 个股资金 |
+| GET | `/market/lhb?date=` | 龙虎榜：净流向 / 板块 / 上榜个股 |
+| GET | `/market/lhb/stock?code=&date=` | 单票买卖席位 |
 | GET | `/market/symbols` | 标的池 |
 | GET | `/watchlist` | 自选分组与成分 |
 | POST | `/watchlist/items` | 加入自选 |
