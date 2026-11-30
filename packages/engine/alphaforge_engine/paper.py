@@ -28,7 +28,8 @@ from alphaforge_core.universe import pc as price_limit
 
 from . import journal
 from .backtest import (DEFAULTS, GAP_MAX_PCT, GAP_MIN_PCT, REGIME_HUDDLE_MAX_RANK,
-                       REGIME_HUDDLE_MIN_LIMITS, REGIME_SCALE, TRIM_FRAC, single_cap)
+                       REGIME_HUDDLE_MIN_LIMITS, REGIME_SCALE, TRIM_FRAC, single_cap,
+                       trail_price)
 from .gate import blocked_label, board_allow, buyable
 from .selector import execute
 from .signal import TRIM_PNL_PCT, build_plan
@@ -99,7 +100,7 @@ def empty_account(strategy_id: str, name: str, spec: dict,
     base = {k: DEFAULTS[k] for k in PARAM_KEYS}
     # 撮合/风控开关不进基因组（PARAM_KEYS 只放遗传搜索要动的东西），但要
     # 跟着账户一起落盘，否则模拟盘读不到、和回测口径分叉。
-    for key in ("market_ma", "breakeven_after_tp1"):
+    for key in ("market_ma", "breakeven_after_tp1", "trail_atr", "trail_give"):
         value = spec.get(key)
         base[key] = DEFAULTS[key] if value is None else value
     # 弱市做不做是**策略的性质**，不在 DEFAULTS 里（它不该被当成全局默认值，
@@ -329,11 +330,28 @@ def _advance(engine, feed: _Feed, account: dict, prof: dict, date_s: str,
         if o > 0:
             pos["last"] = float(bar["close"])
 
+        # 与回测同口径：峰值取收盘价、且用昨日收盘时的峰值算今天的触发价。
+        # 用盘中最高价会让止损被一次瞬间冲高抬到天上，次日跳空穿透后按开盘价
+        # 成交，比不设移动止盈还差（回测实测过，见 `backtest.DEFAULTS["trail_give"]`）。
+        trail_from = float(pos.get("peak") or pos["cost"])
+        pos["peak"] = max(trail_from, float(bar["close"]))
+        lifted = trail_price(float(pos["cost"]), trail_from,
+                             float(pos.get("atr") or 0.0), float(pos["stop"]),
+                             float(params.get("trail_atr") or 0.0),
+                             float(params.get("trail_give") or 0.0))
+        if lifted > 0:
+            pos["stop"] = round(lifted, 3)
+            pos["trailed"] = True
+
         if lo <= pos["stop"] and not stuck_down:
-            reason = ("保本止损" if pos.get("tp1_done") and pos["stop"] >= pos["cost"]
-                      else "止损")
-            sell(pos, o if o < pos["stop"] else pos["stop"], reason,
-                 when=OPEN_TIME if o < pos["stop"] else "")
+            fill = o if o < pos["stop"] else pos["stop"]
+            if pos.get("trailed") and fill > pos["cost"]:
+                reason = "移动止盈"
+            elif pos.get("tp1_done") and pos["stop"] >= pos["cost"]:
+                reason = "保本止损"
+            else:
+                reason = "止损"
+            sell(pos, fill, reason, when=OPEN_TIME if o < pos["stop"] else "")
             continue
         if not pos.get("tp1_done") and hi >= pos["tp1"]:
             half = max(int(pos["shares"] * 0.5 / 100) * 100, 100)
@@ -501,6 +519,7 @@ def _advance(engine, feed: _Feed, account: dict, prof: dict, date_s: str,
             "tp1": round(o + float(params["tp1_atr"]) * atr, 3),
             "tp2": round(o + float(params["tp2_atr"]) * atr, 3),
             "tp1_done": False, "last": o,
+            "atr": round(atr, 4), "peak": round(o, 4),
         })
         held_codes.add(code)
         seq += 1
@@ -967,10 +986,101 @@ def _next_plans(engine, feed: _Feed, spec: dict, params: dict,
 
         slots -= 1
 
+    for plan in plans:
+        plan["playbook"] = _playbook(plan, params)
     _mark_plans(plans, feed, date_s)
     return plans, orders, {"review": review,
                            "screen": journal.screen_snapshot(
                                selection, plans, int(params["top_n"]))}
+
+
+def _plan_atr(plan: dict) -> float:
+    """计划卡的 ATR。老卡没有 `atr` 字段，用建仓区到止损上沿的距离反解。"""
+    if float(plan.get("atr") or 0) > 0:
+        return float(plan["atr"])
+    zones = plan["zones"]
+    return max((zones["entry"]["low"] - zones["stop"]["high"]) / 1.15,
+               zones["entry"]["low"] * 0.005)
+
+
+def _playbook(plan: dict, params: dict) -> list[dict]:
+    """明日开盘前后怎么下手：几点看什么、什么价买、赚了亏了怎么走。
+
+    文案按「说给不做量化的人听」写：不出现 ATR、浮盈、建仓区这类词，
+    价格后面一律补一句百分比，让人不用换算就知道离买入价几个点。
+
+    出场价按「成交价 ± N×ATR」换算，不抄卡上的 `zones.stop` / `target`——
+    卡上那几档是展示用的固定倍数（1.15 / 2.2 / 4.4），撮合用的是 params 里
+    `stop_atr` / `tp1_atr` / `tp2_atr` 另一组数，两条策略的档位并不一样。
+    """
+    state = plan.get("order_state") or ""
+    kind = plan.get("order_kind")
+    band = params.get("gap_band")
+    if band:
+        lo, hi = float(band[0]), float(band[1])
+        auction = (f"高开 {lo:g}%~{hi:g}% 才买。不到 {lo:g}% 是弱劲儿还没缓过来，"
+                   f"超过 {hi:g}% 多半开盘就封板")
+    elif params.get("gap_gate", True):
+        auction = (f"高开超 {GAP_MAX_PCT:g}% 不追（情绪开盘就用完了），"
+                   f"低开超 {abs(GAP_MIN_PCT):g}% 也不买（昨天的判断被打脸）")
+    else:
+        auction = "开盘价不用挑，高开低开都按开盘价买，这条策略赚的就是趋势接着走"
+
+    if state not in (ORDER_WAITING, ORDER_WEAK, ORDER_ADD, ORDER_TRIM, ORDER_HELD):
+        return [{"time": "明天", "text": f"不买也不卖（{state}），先看着", "tone": "flat"}]
+
+    if kind == "TRIM":
+        return [
+            {"time": "09:30", "text": f"按开盘价先卖 {int(plan.get('order_shares') or 0)} 股，"
+                                      f"赚到的先落一部分进口袋（开盘一字跌停卖不掉，就顺延一天）",
+             "tone": "warn"},
+            {"time": "盘中", "text": "剩下的把止损提到买入价，涨到第二个目标就全卖", "tone": "flat"},
+        ]
+    if kind == "ADD":
+        return [
+            {"time": "09:25", "text": auction, "tone": "flat"},
+            {"time": "09:30", "text": f"按开盘价再加 {int(plan.get('order_shares') or 0)} 股；"
+                                      f"止损和目标不动，还是按最早那笔算", "tone": "brand"},
+        ]
+    if state == ORDER_HELD:
+        return [{"time": "明天", "text": "什么都不用做：止损和目标照旧，碰到了会自动成交",
+                 "tone": "flat"}]
+
+    atr = _plan_atr(plan)
+    ref = float(plan.get("ref_price") or 0)
+    top_n = max(int(params.get("top_n") or 1), 1)
+    weight = min(1.0 / top_n, single_cap(top_n))
+    if state == ORDER_WEAK:
+        weight *= REGIME_SCALE
+    steps = [
+        {"time": "09:25", "text": f"看竞价：{auction}", "tone": "flat"},
+        {"time": "09:30", "text": f"按开盘价买进，这一只最多占总资金的 {weight * 100:.0f}%。"
+                                  f"开盘就封死涨停的买不到，当天就放弃", "tone": "brand"},
+    ]
+    stop_atr = float(params.get("stop_atr") or 0)
+    tp1_atr = float(params.get("tp1_atr") or 0)
+    tp2_atr = float(params.get("tp2_atr") or 0)
+    if stop_atr > 0:
+        steps.append({"time": "盘中", "text": f"跌到 {ref - stop_atr * atr:.2f} 全部卖掉止损"
+                                              f"（约 −{stop_atr * atr / ref * 100:.1f}%），别扛",
+                      "tone": "down"})
+    if tp1_atr > 0:
+        steps.append({"time": "盘中", "text": f"涨到 {ref + tp1_atr * atr:.2f} 先卖一半落袋"
+                                              f"（约 +{tp1_atr * atr / ref * 100:.1f}%），"
+                                              f"剩下的把止损提到买入价，最差也不亏", "tone": "up"})
+    if tp2_atr > 0:
+        steps.append({"time": "盘中", "text": f"涨到 {ref + tp2_atr * atr:.2f} 把剩下的全卖掉"
+                                              f"（约 +{tp2_atr * atr / ref * 100:.1f}%）", "tone": "up"})
+    give = float(params.get("trail_give") or 0)
+    if give > 0:
+        steps.append({"time": "每天收盘", "text": f"看一眼赚到的最高点，回吐掉 {give * 100:g}% 就卖，"
+                                                  f"别等它跌回去", "tone": "down"})
+    time_stop = int(params.get("time_stop") or 0)
+    if time_stop > 0:
+        steps.append({"time": f"拿满 {time_stop} 天",
+                      "text": "没涨到目标也没跌破止损，第 "
+                              f"{time_stop + 1} 天开盘直接卖掉，不跟它耗", "tone": "flat"})
+    return steps
 
 
 def _mark_plans(plans: list[dict], feed: _Feed, date_s: str) -> None:
@@ -1113,25 +1223,29 @@ def ensure_order_state(plans: list[dict], positions: list[dict],
     `live_status`，用户看到的还是那句话——要等下一次「推进模拟盘」才变。
     同一天的 plan 与 order 是一起生成的、成交发生在下一交易日，所以事后
     按「当前持仓 + 剩余槽位」重推一遍，结果与当时挂单的事实一致。
+
+    `playbook` 同理，而且必须在 `order_state` 定完之后算：
+    剧本的第一句就是「买 / 不买 / 减仓」，状态没定就没有这句话。
     """
-    if not plans or all("order_state" in p for p in plans):
+    if not plans:
         return plans
     held = {p["code"] for p in positions}
     cap = int(params.get("top_n") or 0)
     slots = max(cap - len(held), 0)
     for plan in plans:
-        if "order_state" in plan:
-            continue
-        if plan["code"] in held:
-            plan["order_state"] = ORDER_HELD
-            plan["order_tone"] = "flat"
-        elif slots <= 0:
-            plan["order_state"] = ORDER_NOSLOT if len(held) <= cap else ORDER_OVER
-            plan["order_tone"] = "flat"
-        else:
-            plan["order_state"] = ORDER_WAITING
-            plan["order_tone"] = "brand"
-            slots -= 1
+        if "order_state" not in plan:
+            if plan["code"] in held:
+                plan["order_state"] = ORDER_HELD
+                plan["order_tone"] = "flat"
+            elif slots <= 0:
+                plan["order_state"] = ORDER_NOSLOT if len(held) <= cap else ORDER_OVER
+                plan["order_tone"] = "flat"
+            else:
+                plan["order_state"] = ORDER_WAITING
+                plan["order_tone"] = "brand"
+                slots -= 1
+        if "playbook" not in plan:
+            plan["playbook"] = _playbook(plan, params)
     return plans
 
 

@@ -14,8 +14,9 @@
    而后者才是资金愿意给溢价的原因。
 3. **周期** —— 用「位置 + 速度 + 加速度」判定四相位，不用「涨了多少天」
    这种拍脑袋阈值。20 日涨幅是位置，5 日涨幅是速度，两者之差是加速度。
-4. **主线** —— 板块名匹配预先维护的题材词根，同一词根被多个板块命中就是
-   **共振**。共振数比单一板块热度更能说明「市场在为什么事情买单」。
+4. **主线** —— 按同花顺的涨停原因聚类。本地词根表只能认「板块名」，而
+   「生肖」「东字头」这类事件催生的炒作压根不在任何概念板块里，只在涨停
+   原因里。归并与排序规则见 `_theme` / `_shape`。
 
 行业与概念走两条数据路径（见 `Repo.industry_rank` / `Repo.concept_rank`），
 但输出同一种形状，前端不必分叉。概念板块刚建库时没有历史，多窗口涨幅
@@ -24,8 +25,10 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import statistics
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 WINDOWS: tuple[int, ...] = (1, 3, 5, 10, 20)
 
@@ -34,33 +37,14 @@ WINDOWS: tuple[int, ...] = (1, 3, 5, 10, 20)
 _POOL_TTL = 300.0
 _POOL_CACHE: dict[str, tuple[float, dict]] = {}
 
-# 题材词根表。这不是分类学，是**散户语境**：市场说「今天炒算力」而不是
-# 「今天炒通信设备Ⅱ」。所以词根按「炒作故事」组织，一个词根下挂多个
-# 同义/近义关键词，命中任何一个就算共振。新增题材时往这里加就行。
-THEMES: dict[str, tuple[str, ...]] = {
-    "算力": ("算力", "智算", "数据中心", "AIDC", "CPO", "光模块", "液冷",
-             "服务器", "铜连接", "PCB", "交换机"),
-    "AI应用": ("AI", "人工智能", "大模型", "智能体", "AIGC", "多模态",
-               "传媒", "游戏", "短剧"),
-    "机器人": ("机器人", "人形", "减速器", "灵巧手", "丝杠", "伺服", "电机"),
-    "半导体": ("半导体", "芯片", "存储", "光刻", "先进封装", "晶圆", "EDA",
-               "第三代半导体", "碳化硅"),
-    "新能源": ("锂电", "固态电池", "储能", "光伏", "风电", "钠电", "氢能",
-               "逆变器", "电池"),
-    "军工": ("军工", "航天", "卫星", "低空", "无人机", "导弹", "雷达"),
-    "医药": ("创新药", "减肥药", "CRO", "医疗器械", "中药", "疫苗", "脑机"),
-    "消费": ("白酒", "食品", "饮料", "零售", "免税", "旅游", "纺织", "调味",
-             "餐饮", "酒店"),
-    "家电": ("家电", "白色家电", "黑色家电", "小家电"),
-    "地产链": ("地产", "建材", "家居", "装修", "物业", "水泥", "钢铁"),
-    "金融": ("券商", "银行", "保险", "多元金融", "参股"),
-    "资源": ("稀土", "黄金", "铜", "铝", "锂矿", "钴", "镍", "煤炭",
-             "石油", "天然气", "磷", "氟"),
-    "国改": ("国企改革", "并购重组", "中特估", "破净", "市值管理"),
-    "汽车": ("汽车", "智能驾驶", "车路云", "一体化压铸", "零部件"),
-    "数据": ("数据要素", "信创", "网络安全", "数字经济", "国产软件"),
-    "电力": ("电力", "核电", "水电", "电网", "虚拟电厂", "可控核聚变"),
-}
+# 板块横截面与逐日序列跟窗口无关，只在同步换了交易日之后才变。缓存下来
+# 之后切换 1/3/5/10/20 日只需重算排序（纯内存），不用再扫一遍全市场日线。
+_PACK_TTL = 600.0
+_PACK_CACHE: dict[str, tuple[float, dict]] = {}
+
+_LINES_TTL = 300.0
+_LINES_RETRY = 60.0
+_LINES_CACHE: dict[str, tuple[float, dict, float]] = {}
 
 PHASES = ("启动", "加速", "高潮", "退潮", "震荡")
 
@@ -215,18 +199,41 @@ def _score_sectors(items: list[dict], histories: dict[str, list[float]],
     return items
 
 
-def _sectors(engine, window: int) -> dict:
+def _board_pack(engine) -> dict:
+    """板块横截面 + 逐日序列。热点页最贵的部分，与窗口无关。
+
+    两次成分股聚合 + 两次逐日窗口函数，合计约 3.5 秒，而它们只在换过交易日
+    之后才会变。缓存在进程内，之后切窗口只重算排序。
+
+    返回的 items 会被 `_score_sectors` 就地改写（heat / phase / window_pct），
+    所以缓存里存原样、每次取用时 `dict()` 复制一层，避免上一个窗口的
+    `window_pct` 串到下一个窗口。
+    """
+    key = engine.repo.trade_date() or ""
+    cached = _PACK_CACHE.get(key)
+    if cached and time.time() - cached[0] < _PACK_TTL:
+        return cached[1]
+
     repo = engine.repo
-    ind = repo.industry_rank(WINDOWS)
-    con = repo.concept_rank(WINDOWS)
+    payload = {
+        "industry": repo.industry_rank(WINDOWS)["items"],
+        "concept": repo.concept_rank(WINDOWS),
+        # streak 与阳线占比只看尾部：连涨天数封顶 12 天就够，没必要扫 25 天
+        "hist_ind": repo.industry_daily_pct(12),
+        "hist_con": repo.concept_daily_pct(12),
+        "breadth": repo.breadth(key or None),
+    }
+    _PACK_CACHE.clear()
+    _PACK_CACHE[key] = (time.time(), payload)
+    return payload
 
-    hist_ind = repo.industry_daily_pct(25)
-    # 概念板块的序列按 code 索引（`gn_xxx`），行业按名字索引，所以下面
-    # 取历史时先试 name 再试 code
-    hist_con = repo.concept_daily_pct(25)
 
-    industry = _score_sectors(ind["items"], hist_ind, window)
-    concept = _score_sectors(con["items"], hist_con, window)
+def _sectors(engine, window: int) -> dict:
+    pack = _board_pack(engine)
+    industry = _score_sectors([dict(it) for it in pack["industry"]],
+                              pack["hist_ind"], window)
+    concept = _score_sectors([dict(it) for it in pack["concept"]["items"]],
+                             pack["hist_con"], window)
 
     # 两类各自归一化后再合并，避免「行业有涨停家数、概念没有」导致概念整体偏低
     for it in industry:
@@ -238,7 +245,8 @@ def _sectors(engine, window: int) -> dict:
         "industry": sorted(industry, key=lambda x: x["heat"], reverse=True),
         "concept": sorted(concept, key=lambda x: x["heat"], reverse=True),
         "merged": merged,
-        "concept_days": con.get("days", 0),
+        "concept_days": pack["concept"].get("days", 0),
+        "breadth": pack["breadth"],
     }
 
 
@@ -351,8 +359,9 @@ def _leaders_local(engine, date: str, limit: int = 8) -> dict:
     }
 
 
-def _leaders(engine, sectors: list[dict], date: str, limit: int = 8) -> dict:
-    pool = _pool(engine, date)
+def _leaders(engine, sectors: list[dict], date: str, limit: int = 8,
+             pool: dict | None = None) -> dict:
+    pool = pool or _pool(engine, date)
     rows = pool["up"]
     if not rows:
         # 上游取不到就退回本地算法：涨停名单和连板数本地都有，只是缺
@@ -396,83 +405,172 @@ def _leaders(engine, sectors: list[dict], date: str, limit: int = 8) -> dict:
 
 
 # ---------------------------------------------------------------- 主线
-def _themes(sectors: list[dict], limit: int = 8) -> list[dict]:
-    """把板块归到题材词根上，按共振板块数与热度合计排序。
+#
+# 涨停原因的关键词串是同花顺按「今天为什么涨」写的，同一条主线在它那里会被
+# 拆成许多细分标签：「人形机器人」「具身智能」「工业机器人」「物理AI」其实
+# 是同一件事，不合并的话榜单会被同一批票拆成五条。表里没有的新词**不丢弃、
+# 原样成一条线**——「马字辈」「东方系」这类事件型炒作永远等不到人来配表，
+# 也正是本地词根表当年最认不出来的那类。
+_THEME_ALIASES: dict[str, tuple[str, ...]] = {
+    "机器人": ("机器人", "具身", "灵巧手", "减速器", "丝杠", "伺服", "物理AI"),
+    "算力": ("算力", "数据中心", "AIDC", "IDC", "智算", "液冷", "服务器"),
+    "光模块": ("CPO", "光模块", "光通信", "光芯片", "铜连接", "光纤"),
+    "半导体": ("半导体", "芯片", "存储", "光刻", "先进封装", "晶圆", "EDA",
+               "碳化硅", "封测", "HBM"),
+    "PCB": ("PCB", "覆铜板", "线路板"),
+    "华为链": ("华为", "昇腾", "鸿蒙", "欧拉", "星闪"),
+    "AI应用": ("AI", "大模型", "智能体", "AIGC", "多模态", "传媒", "游戏", "短剧"),
+    "新能源": ("锂电", "固态电池", "储能", "光伏", "风电", "钠电", "氢能", "逆变器"),
+    "军工": ("军工", "航天", "卫星", "低空", "无人机", "导弹", "雷达"),
+    "医药": ("创新药", "减肥药", "CRO", "医疗器械", "中药", "疫苗", "脑机"),
+    "消费": ("白酒", "食品", "饮料", "零售", "免税", "旅游", "纺织", "调味", "餐饮"),
+    "地产链": ("地产", "建材", "家居", "装修", "物业", "水泥", "钢铁"),
+    "金融": ("券商", "银行", "保险", "多元金融", "参股", "金融"),
+    "资源": ("稀土", "黄金", "铜", "铝", "锂矿", "钴", "镍", "煤炭", "石油",
+             "天然气", "磷", "氟", "钨", "锑"),
+    "国改": ("国企改革", "中特估", "破净", "市值管理", "央企", "国资"),
+    "汽车": ("汽车", "智能驾驶", "车路云", "一体化压铸", "零部件"),
+    "数据要素": ("数据要素", "信创", "网络安全", "数字经济", "国产软件"),
+    "电力": ("电力", "核电", "水电", "电网", "虚拟电厂", "核聚变"),
+    "重组": ("并购", "重组", "资产注入", "借壳", "易主", "控制权变更"),
+}
 
-    一个板块可能命中多个词根（「光伏储能」同时沾「新能源」和「储能」），
-    取**最长关键词**命中的那个，避免短词总是抢走归属。
+# 这些不是「在炒什么」的答案：公司行为、财务指标、资质标签。留着会把榜单
+# 塞满「回购」「股权激励」「中报预增」——它们是涨停的附带说明，不是题材。
+_THEME_STOP: tuple[str, ...] = (
+    "回购", "增持", "减持", "股权激励", "员工持股",
+    "预增", "预盈", "扭亏", "业绩快报", "中报", "季报",
+    "摘帽", "解禁", "定增", "分红", "送转", "专精特新", "小巨人", "次新股",
+)
+
+
+def _theme(keyword: str) -> str | None:
+    """原因关键词 → 主线名。命中别名就归类，没命中原样成线，是停用词就丢弃。"""
+    for name, words in _THEME_ALIASES.items():
+        if any(w in keyword for w in words):
+            return name
+    if any(w in keyword for w in _THEME_STOP):
+        return None
+    return keyword
+
+
+def _shape(stocks: list[dict], texts: dict[str, list[str]]) -> list[dict]:
+    """按涨停原因聚合题材，每个题材给催化 + 3 只龙头。
+
+    `reason_type` 是一只票今天涨停的几条理由，**按重要性降序**，最后那两条
+    往往是附带属性（「股权激励」「合肥国资」）。所以只取前两条：取全量的话
+    一只半导体票会因为末尾的「央企」被算进国改，国改桶凭空多出二十家。
+
+    龙头按「板数 → 首封时间」排：封板早比封板晚硬，同样两连板，09:25 一字
+    和 14:50 尾盘偷袭是两回事。
     """
-    buckets: dict[str, dict] = {}
-    for it in sectors:
-        name = it.get("name") or ""
-        best_theme, best_len = None, 0
-        for theme, words in THEMES.items():
-            for w in words:
-                if w and w in name and len(w) > best_len:
-                    best_theme, best_len = theme, len(w)
-        if not best_theme:
-            continue
-        b = buckets.setdefault(best_theme, {
-            "theme": best_theme, "heat": 0.0, "count": 0,
-            "sectors": [], "leaders": [], "best_phase": "震荡",
-            "pct": 0.0,
-        })
-        b["heat"] += it.get("heat") or 0
-        b["count"] += 1
-        b["pct"] += it.get("window_pct") or 0
-        b["sectors"].append({
-            "name": name, "kind": it.get("kind"), "heat": it.get("heat"),
-            "pct": it.get("window_pct"), "phase": it.get("phase"),
-            "lead": it.get("lead"),
-        })
-        if it.get("lead"):
-            b["leaders"].append(it["lead"])
+    buckets: dict[str, dict[str, dict]] = {}
+    for s in stocks:
+        for raw in s["reason"].split("+")[:2]:
+            name = _theme(raw.strip())
+            if name:
+                buckets.setdefault(name, {})[s["code"]] = s
 
-    out = list(buckets.values())
-    for b in out:
-        b["heat"] = round(b["heat"], 1)
-        b["pct"] = round(b["pct"] / b["count"], 2) if b["count"] else 0.0
-        b["sectors"].sort(key=lambda x: x["heat"] or 0, reverse=True)
-        b["sectors"] = b["sectors"][:5]
-        b["leaders"] = b["leaders"][:4]
-        phases = [s["phase"] for s in b["sectors"]]
-        # 取该题材下最有进攻性的相位（启动/加速优先于震荡）
-        for p in ("高潮", "加速", "启动", "震荡", "退潮"):
-            if p in phases:
-                b["best_phase"] = p
+    rows: list[dict] = []
+    for name, group in buckets.items():
+        if len(group) < 2:            # 一只票独有的词是公司自己的事，不是题材
+            continue
+        picks = sorted(group.values(),
+                       key=lambda s: (-s["boards"], s["first_seal"] or "15:00"))
+        reasons: list[str] = []
+        for s in picks:
+            reasons = texts.get(s["code"].split(".")[0]) or []
+            if reasons:
                 break
-        # 排序不能用「累加热度」：板块多的题材天然占便宜，结果一个整体在跌
-        # 的宽泛题材（13 个板块加起来）会压过真正在涨的窄题材。改成
-        # 「平均热度 × 共振加成」，共振是加分项不是决定项。
-        avg = b["heat"] / b["count"] if b["count"] else 0.0
-        b["avg_heat"] = round(avg, 1)
-        resonance = 1 + 0.10 * max(0, b["count"] - 1)
-        # 涨幅直接参与乘法而不是当布尔开关判。第一版写 `if pct<0: ×0.7`，
-        # 结果一个 11 个板块、均跌 4.4% 的宽泛题材靠共振加成照样排到前面——
-        # 「跌得多」和「跌得少」被当成了同一件事。现在按跌幅连续打折，
-        # 分母取 8 而不是 10：共振带来的加成（每多一个板块 10%）应该小于
-        # 跌幅的惩罚，否则「板块多」这一件事就能盖过「在不在涨」。
-        trend = max(0.2, 1 + b["pct"] / 8)
-        b["score"] = round(avg * resonance * trend, 1)
-    out.sort(key=lambda x: x["score"], reverse=True)
-    return out[:limit]
+        rows.append({
+            "name": name,
+            "count": len(picks),
+            "continuous": sum(1 for s in picks if s["boards"] >= 2),
+            "boards": picks[0]["boards"],
+            "high": picks[0]["high"],
+            "reasons": reasons[:2],
+            "leaders": [
+                {"code": s["code"], "name": s["name"], "boards": s["boards"],
+                 "high": s["high"], "change_pct": s["change_pct"],
+                 "reason": s["reason"]}
+                for s in picks[:3]
+            ],
+        })
+    # 按涨停家数排，板数只在并列时定先后。这里不做「板数加权」：11 家 4 板
+    # 压过 15 家首板，用户会觉得排序坏了；高度已经在每张卡上单独写着。
+    rows.sort(key=lambda r: (r["count"], r["boards"]), reverse=True)
+    return rows
+
+
+def lines(engine, limit: int = 8) -> dict:
+    """今日炒作主线：按涨停原因聚合的题材 + 催化 + 3 只龙头。
+
+    判定口径与板块榜不同：这里只统计**今天有涨停**的票——一个没有涨停的
+    板块，无论涨幅多少都不算「在炒」。而且归类的依据是「为什么涨」而不是
+    「属于哪个概念板块」：后者是历史标签，会把做 PCB 的票算进「比亚迪概念」。
+
+    日期优先取今天而不是库里的 `trade_date`：盘中库还停在上一个交易日，
+    而用户问的是「现在在炒什么」。
+    """
+    today = dt.date.today()
+    last = engine.repo.trade_date()
+    days: list[str] = []
+    if today.weekday() < 5 and today.isoformat() != last:
+        days.append(today.isoformat())
+    if last:
+        days.append(last)
+
+    from alphaforge_data.sources import ths
+
+    for date in days:
+        cached = _LINES_CACHE.get(date)
+        if cached:
+            stamp, payload, ttl = cached
+            if time.time() - stamp < ttl:
+                return {**payload, "items": payload["items"][:limit]}
+        try:
+            # 名单与催化在两条接口上，并发取：串行要多等一整秒
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                pool_f = ex.submit(ths.limit_up_pool, date)
+                text_f = ex.submit(ths.reason_texts, date)
+                stocks = pool_f.result()
+                texts = text_f.result()
+        except Exception:                                    # noqa: BLE001
+            stocks, texts = [], {}
+        if not stocks:
+            payload = {"date": date, "available": False, "items": []}
+            # 上游抖动只关一分钟：记住五分钟会让页面空到用户以为功能坏了
+            _LINES_CACHE[date] = (time.time(), payload, _LINES_RETRY)
+            continue
+        payload = {"date": date, "available": True, "total": len(stocks),
+                   "items": _shape(stocks, texts)}
+        _LINES_CACHE[date] = (time.time(), payload, _LINES_TTL)
+        return {**payload, "items": payload["items"][:limit]}
+    return {"date": last, "available": False, "items": []}
 
 
 # ---------------------------------------------------------------- 对外
 def build(engine, window: int = 5, limit: int = 12) -> dict:
-    """热点总览。`window` 取 `WINDOWS` 里的值。"""
+    """热点总览。`window` 取 `WINDOWS` 里的值。
+
+    不含炒作主线（`lines`）：那块有自己的接口，前端先渲染它、后等这里，
+    合在一起会让首屏多等一次上游请求。
+    """
     if window not in WINDOWS:
         window = 5
     repo = engine.repo
     date = repo.trade_date()
     if not date:
         return {"trade_date": None, "window": window, "sectors": [],
-                "industry": [], "concept": [], "themes": [], "leaders": {},
+                "industry": [], "concept": [], "leaders": {},
                 "advice": "还没有同步数据"}
 
-    pack = _sectors(engine, window)
-    leaders = _leaders(engine, pack["merged"], date, limit=8)
-    themes = _themes(pack["merged"])
+    # 涨停池要一次上游请求，与本地 SQL 重叠着跑：SQL 走主线程，避免 sqlite 跨线程。
+    with ThreadPoolExecutor(max_workers=1) as ex:
+        pool_f = ex.submit(_pool, engine, date)
+        pack = _sectors(engine, window)
+        pool = pool_f.result()
+    leaders = _leaders(engine, pack["merged"], date, limit=8, pool=pool)
 
     # 给前排板块挂上它的龙头股
     for it in pack["merged"][:limit * 2]:
@@ -481,7 +579,7 @@ def build(engine, window: int = 5, limit: int = 12) -> dict:
             it["leaders"] = [{"name": r["name"], "code": r["code"],
                               "boards": r["boards"], "seal_fund": r["seal_fund"]}
                              for r in hit]
-    breadth = repo.breadth(date)
+    breadth = pack["breadth"]
 
     return {
         "trade_date": date,
@@ -490,7 +588,6 @@ def build(engine, window: int = 5, limit: int = 12) -> dict:
         "industry": pack["industry"][:limit],
         "concept": pack["concept"][:limit],
         "concept_days": pack["concept_days"],
-        "themes": themes,
         "leaders": leaders,
         "breadth": {
             "up": breadth.get("up"), "down": breadth.get("down"),

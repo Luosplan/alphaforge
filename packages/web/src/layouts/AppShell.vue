@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { onBeforeUnmount, onMounted } from 'vue'
 import { useBreakpoint } from '@/composables/useBreakpoint'
 import { useAppStore } from '@/stores/app'
 import SideBar from './SideBar.vue'
@@ -9,6 +10,28 @@ import DataStatusBar from '@/components/DataStatusBar.vue'
 
 useBreakpoint()
 const store = useAppStore()
+
+/* 顶栏的指数与涨跌家数要在盘中自己动。`bootstrap` 只在进站时拉一次，
+ * 页面开着不动的话顶栏会一直停在那一个时刻的数字上——看起来像数据坏了。 */
+let timer: number | undefined
+
+function inSession() {
+  const now = new Date()
+  const day = now.getDay()
+  if (day === 0 || day === 6) return false
+  const minutes = now.getHours() * 60 + now.getMinutes()
+  return minutes >= 9 * 60 + 15 && minutes <= 15 * 60 + 5
+}
+
+onMounted(() => {
+  timer = window.setInterval(() => {
+    if (inSession()) store.loadMarket()
+  }, 60_000)
+})
+
+onBeforeUnmount(() => {
+  if (timer) window.clearInterval(timer)
+})
 </script>
 
 <template>

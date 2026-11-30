@@ -29,6 +29,21 @@ const pageSub = computed(() => PAGE_SUB[route.name as string] ?? '')
 
 const accountInitial = computed(() => store.accountName.slice(0, 1))
 
+/** 顶栏右边那个时间戳：盘中有快照就报时刻，否则报日线截止日并注明「收盘」。
+ *  裸写一个 11-27 会让盘中看着盘的人以为数据停了三天。 */
+const dataStamp = computed(() => {
+  const ts = store.market?.live_ts
+  if (ts && ts.length >= 16) return `实时 ${ts.slice(11, 16)}`
+  const date = store.market?.trade_date
+  return date ? `${date.slice(5)} 收盘` : '—'
+})
+
+const dataStampHint = computed(() =>
+  store.market?.live_ts
+    ? '涨跌家数为盘中实时快照'
+    : '当前展示的是上一交易日收盘数据，盘中实时快照未就绪',
+)
+
 /** 盯盘是全天候动作，开关不能只在盯盘页里：它决定明天有没有委托、收盘有没有复盘 */
 const pilotBusy = ref(false)
 
@@ -105,7 +120,7 @@ onMounted(() => {
       />
     </div>
 
-    <span class="date num hide-mobile">{{ store.tradeDate }}</span>
+    <span class="date num hide-mobile" :title="dataStampHint">{{ dataStamp }}</span>
 
     <!-- 移动端没有侧栏账号区，设置入口挪到顶栏头像 -->
     <button

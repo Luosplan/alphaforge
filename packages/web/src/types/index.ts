@@ -107,6 +107,15 @@ export interface Tranche {
   shares: number
 }
 
+/** 计划卡的执行剧本：一步一句，按「几点做什么」排时间顺序 */
+export interface PlanStep {
+  /** 时间点：09:25 竞价 / 09:30 开盘 / 盘中 / 每日收盘 / 第 N 个交易日 */
+  time: string
+  text: string
+  /** 语义配色：brand 买入、up 止盈、down 止损、warn 减仓、flat 观察 */
+  tone: string
+}
+
 export interface PlanCard {
   plan_id: string
   code: string
@@ -147,6 +156,8 @@ export interface PlanCard {
   /** 选股排名与得分：候选取自选股结果时，排名说明它在候选中排第几 */
   rank?: number | null
   score?: number | null
+  /** 明日开盘怎么下手。只有模拟盘会真挂单的卡才有，信号页的参考卡为空 */
+  playbook?: PlanStep[]
 }
 
 /**
@@ -262,6 +273,8 @@ export interface TickResponse {
 
 export interface MarketOverview {
   trade_date: string
+  /** 快照时间。有值说明上面这组涨跌家数来自盘中实时快照，不是收盘截面 */
+  live_ts?: string | null
   up: number
   down: number
   flat: number
@@ -1209,26 +1222,55 @@ export interface HotLeader {
   score: number
 }
 
-/** 炒作主线：一个题材词根 + 命中它的板块 */
-export interface HotTheme {
-  theme: string
-  /** 共振板块数，越多说明这条线越被认可 */
+/** 炒作主线：由当日涨停原因聚合出的一个题材 */
+export interface HotLine {
+  name: string
+  /** 该题材当日涨停家数 */
   count: number
-  heat: number
-  avg_heat: number
-  score: number
-  /** 命中板块的窗口涨幅均值 */
-  pct: number
-  best_phase: string
-  sectors: Array<{
+  /** 其中连板（2 板及以上）家数，代表接力意愿 */
+  continuous: number
+  /** 题材内最高板数 */
+  boards: number
+  /** 最高板的原文，如「10天6板」 */
+  high: string
+  /** 行业催化，最多两条。本地推不出来，来自上游 */
+  reasons: string[]
+  leaders: Array<{
+    code: string
     name: string
-    kind: 'industry' | 'concept'
-    heat: number | null
-    pct: number | null
-    phase: string | null
-    lead: string | null
+    boards: number
+    high: string
+    change_pct: number
+    /** 该票的涨停原因原文，如「HBM检测+半导体设备+三星供货」 */
+    reason: string
   }>
-  leaders: string[]
+}
+
+export interface HotLines {
+  /** 取的是哪一天：盘中是今天，收盘后是库里的最新交易日 */
+  date: string | null
+  available: boolean
+  /** 当日涨停总数 */
+  total?: number
+  items: HotLine[]
+}
+
+/** 板块成分股的一行当日行情 */
+export interface SectorStock {
+  code: string
+  name: string
+  change_pct: number
+  /** 成交额（亿元），与板块榜同口径 */
+  amount: number
+  /** 流通市值（亿元） */
+  float_mv: number
+  limit_up: boolean
+}
+
+export interface SectorStocks {
+  date: string | null
+  total: number
+  items: SectorStock[]
 }
 
 export interface HotspotData {
@@ -1239,7 +1281,6 @@ export interface HotspotData {
   concept: HotSector[]
   /** 概念板块已经攒了几个交易日的快照，1 表示还没有历史 */
   concept_days: number
-  themes: HotTheme[]
   leaders: {
     date: string
     total: number

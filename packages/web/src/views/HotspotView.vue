@@ -1,23 +1,27 @@
 <script setup lang="ts">
 /**
- * 市场热点：今天在炒什么。
+ * 市场热点：今天在炒什么、为什么炒、谁在带头。
  *
- * 四块内容按「从宏观到具体」排：主线（炒什么字）→ 板块（谁最强）→
- * 龙头（谁带头）。周期不是一个独立区块，而是每个板块、每条主线上的
- * 一个标签——「启动了」还是「退潮了」脱离具体对象就没有意义。
+ * 三块内容按「从叙事到证据」排：主线（今天讲的是什么故事，带催化与龙头）→
+ * 板块强度（谁真的强，1~20 日窗口）→ 涨停龙头（谁在领涨）。周期不是一个
+ * 独立区块，而是每个板块上的一个标签——「启动了」还是「退潮了」脱离具体
+ * 对象就没有意义。
  *
- * 窗口切换是核心交互：同一批板块在 1 日看是噪声，在 20 日看是趋势。
- * 默认给 5 日，因为 1 日太短（隔夜消息扰动）、20 日太长（题材轮动
- * 通常撑不到）。
+ * 主线与板块榜分开取数：主线只有一次上游请求（约 1 秒），板块榜要重算
+ * 全市场日线（首次约 1 秒、冷库更久）。先到先渲染，不必互相等。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { api } from '@/api'
-import type { HotSector, HotspotData } from '@/types'
-import { fmtAmount, fmtPct, toneOf } from '@/utils/format'
+import type { HotLines, HotSector, HotspotData, SectorStock } from '@/types'
+import { fmtAmount, fmtDate, fmtPct, toneOf } from '@/utils/format'
 
 const WINDOWS = [1, 3, 5, 10, 20]
+const router = useRouter()
 const data = ref<HotspotData | null>(null)
+const lines = ref<HotLines | null>(null)
 const loading = ref(true)
+const linesLoading = ref(true)
 const window = ref(5)
 // 默认看题材。行业只有 128 个二级分类，粒度粗到看不出「炒什么」——用户
 // 打开这一页想知道的是「固态电池还是算力」，那只有概念板块答得上来。
@@ -30,6 +34,15 @@ async function load() {
     data.value = await api.hotspot(window.value, 15)
   } finally {
     loading.value = false
+  }
+}
+
+async function loadLines() {
+  linesLoading.value = true
+  try {
+    lines.value = await api.hotlines(10)
+  } finally {
+    linesLoading.value = false
   }
 }
 
@@ -46,6 +59,15 @@ const rows = computed<HotSector[]>(() => {
   return data.value.sectors
 })
 
+/** 主线取的是「今天」，板块榜取的是库里最新交易日——盘中两者会差一天，必须标出来 */
+const linesLabel = computed(() => {
+  const l = lines.value
+  if (!l?.date) return ''
+  const closed = data.value?.trade_date === l.date
+  const head = `涨停原因聚类 · ${l.date} ${closed ? '收盘' : '盘中'}`
+  return l.total ? `${head} · 全市场 ${l.total} 家涨停` : head
+})
+
 /** 概念板块刚建库时只有一个快照，多窗口涨幅全是 null，要明说而不是显示 0 */
 const conceptHint = computed(() => {
   const d = data.value?.concept_days ?? 0
@@ -55,6 +77,59 @@ const conceptHint = computed(() => {
 })
 
 const breadth = computed(() => data.value?.breadth)
+
+/*
+ * 左栏点板块 → 右栏换成它的成分股。
+ *
+ * 右栏默认展示全市场龙头，所以「选中」是个可以取消的状态（再点一次同一行
+ * 或点「返回」），不是一个跳转。请求带序号：连点两个板块时，先发的那个
+ * 晚回来会盖掉后选的，序号守住最后一次。
+ */
+const picked = ref<HotSector | null>(null)
+const stocks = ref<SectorStock[]>([])
+const stockTotal = ref(0)
+const stockDate = ref('')
+const stocksLoading = ref(false)
+let pickSeq = 0
+
+async function pickSector(r: HotSector) {
+  if (picked.value?.code === r.code) {
+    clearPick()
+    return
+  }
+  const seq = ++pickSeq
+  picked.value = r
+  stocks.value = []
+  stocksLoading.value = true
+  try {
+    const res = await api.sectorStocks(r.kind, r.code, 20)
+    if (seq !== pickSeq) return
+    stocks.value = res.items
+    stockTotal.value = res.total
+    stockDate.value = res.date ?? ''
+  } finally {
+    if (seq === pickSeq) stocksLoading.value = false
+  }
+  // 小屏上两栏叠成一列，右栏在下方，不滚过去等于点了没反应
+  document.querySelector('.pick-panel')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+}
+
+function clearPick() {
+  pickSeq += 1
+  picked.value = null
+  stocks.value = []
+  stockTotal.value = 0
+  stockDate.value = ''
+  stocksLoading.value = false
+}
+
+// 切「全部/行业/题材」时左栏整体换了一批，留着旧选中会高亮不到任何行
+watch(scope, clearPick)
+
+/** 成分股点一下直接进行情页看 K 线——看到名字想去翻图是这里最常发生的动作 */
+function openStock(code: string) {
+  router.push({ name: 'market', query: { code } })
+}
 
 /** 相位决定颜色：进攻用暖色，退潮用绿色（A 股跌色），震荡用灰 */
 const PHASE_TONE: Record<string, string> = {
@@ -97,14 +172,17 @@ function explain(r: HotSector): string {
   return parts.join(' · ')
 }
 
-onMounted(load)
+onMounted(() => {
+  loadLines()
+  load()
+})
 </script>
 
 <template>
-  <div class="page" v-loading="loading" element-loading-text="正在算热点…">
+  <div class="page">
     <template v-if="data && data.trade_date">
       <!-- 市场状态 + 窗口切换 -->
-      <section class="panel">
+      <section class="panel" v-loading="loading" element-loading-text="正在算热点…">
         <div class="panel-head">
           <div class="panel-title">
             市场热点
@@ -165,43 +243,50 @@ onMounted(load)
           </div>
         </div>
       </section>
+    </template>
 
-      <!-- 炒作主线 -->
-      <section v-if="data.themes.length" class="panel section-gap">
-        <div class="panel-head">
-          <div class="panel-title">
-            炒作主线
+    <!-- 今日主线：炒什么、为什么、谁在带头 -->
+    <section class="panel section-gap" v-loading="linesLoading" element-loading-text="正在取涨停原因…">
+      <div class="panel-head">
+        <div class="panel-title">
+          今日主线
+          <span class="panel-sub">{{ linesLabel || '涨停原因聚类' }}</span>
+        </div>
+      </div>
+      <div v-if="lines && lines.items.length" class="lines">
+        <article v-for="l in lines.items" :key="l.name" class="line">
+          <header class="line-top">
+            <span class="line-name">{{ l.name }}</span>
+            <span class="line-count">{{ l.count }}<em>家</em></span>
+          </header>
+          <div class="line-meta">
+            <span>最高 {{ l.high || l.boards + '板' }}</span>
+            <span v-if="l.continuous">连板 {{ l.continuous }} 家</span>
           </div>
-        </div>
-        <div class="themes">
-          <article
-            v-for="t in data.themes"
-            :key="t.theme"
-            class="theme"
-            :class="phaseClass(t.best_phase)"
-          >
-            <div class="theme-head">
-              <span class="theme-name">{{ t.theme }}</span>
-              <span class="theme-pct" :class="toneOf(t.pct)">{{ fmtPct(t.pct) }}</span>
+          <ul v-if="l.reasons.length" class="why">
+            <li v-for="(r, i) in l.reasons" :key="i" :title="r">{{ r }}</li>
+          </ul>
+          <div v-if="l.leaders.length" class="leads">
+            <div v-for="x in l.leaders" :key="x.code" class="lead">
+              <span class="lead-boards" :class="{ hot: x.boards >= 3 }">{{ x.boards }}板</span>
+              <span class="lead-name">{{ x.name }}</span>
+              <span class="lead-why" :title="x.reason">{{ x.reason || '—' }}</span>
             </div>
-            <div class="theme-meta">
-              共振 {{ t.count }} 个板块 · {{ t.best_phase }}
-            </div>
-            <div class="theme-tags">
-              <span v-for="s in t.sectors.slice(0, 3)" :key="s.name" class="mini">
-                {{ s.name }}
-              </span>
-            </div>
-          </article>
-        </div>
-      </section>
+          </div>
+        </article>
+      </div>
+      <p v-else-if="!linesLoading" class="empty">
+        原因数据取不到，可能是数据源限频，稍后再看
+      </p>
+    </section>
 
+    <template v-if="data && data.trade_date">
       <!-- 板块榜 + 龙头 -->
       <div class="cols section-gap">
         <section class="panel">
           <div class="panel-head">
             <div class="panel-title">
-              板块热度
+              板块强度
             </div>
             <div class="seg" role="tablist">
               <button
@@ -228,7 +313,14 @@ onMounted(load)
               <span>相位</span>
               <span>热度</span>
             </div>
-            <div v-for="(r, i) in rows" :key="r.code" class="board-row" :title="explain(r)">
+            <div
+              v-for="(r, i) in rows"
+              :key="r.code"
+              class="board-row"
+              :class="{ on: picked?.code === r.code }"
+              :title="explain(r)"
+              @click="pickSector(r)"
+            >
               <span class="rank">{{ i + 1 }}</span>
               <span class="name">
                 {{ r.name }}
@@ -255,16 +347,52 @@ onMounted(load)
           </div>
         </section>
 
-        <section class="panel">
+        <section class="panel pick-panel">
           <div class="panel-head">
             <div class="panel-title">
-              龙头
+              {{ picked ? picked.name : '龙头' }}
               <span class="panel-sub">
-                {{ data.leaders.local ? '上游限频，按日线回溯连板' : '按连板、封单、首封时间打分' }}
+                <template v-if="picked">
+                  {{ stockTotal }} 只<template v-if="stockDate"> · {{ fmtDate(stockDate) }} 收盘</template>
+                </template>
+                <template v-else>
+                  {{ data.leaders.local ? '上游限频，按日线回溯连板' : '按连板、封单、首封时间打分' }}
+                </template>
               </span>
             </div>
+            <button v-if="picked" class="link-btn" @click="clearPick">返回</button>
           </div>
-          <div v-if="data.leaders.available" class="leaders">
+
+          <div v-if="picked" class="stocks" v-loading="stocksLoading">
+            <div class="stock-head">
+              <span>#</span>
+              <span>名称</span>
+              <span class="ta-r">涨幅</span>
+              <span class="ta-r">成交额</span>
+            </div>
+            <div
+              v-for="(s, i) in stocks"
+              :key="s.code"
+              class="stock-row"
+              title="打开 K 线"
+              @click="openStock(s.code)"
+            >
+              <span class="rank">{{ i + 1 }}</span>
+              <span class="name">
+                {{ s.name }}<em v-if="s.limit_up" class="lu">涨停</em>
+              </span>
+              <span class="ta-r num" :class="toneOf(s.change_pct)">{{ fmtPct(s.change_pct) }}</span>
+              <span class="ta-r num dim">{{ fmtAmount(s.amount * 1e8) }}</span>
+            </div>
+            <p v-if="stocks.length && stockTotal > stocks.length" class="more">
+              共 {{ stockTotal }} 只，按涨幅显示前 {{ stocks.length }} 只
+            </p>
+            <p v-if="!stocks.length && !stocksLoading" class="empty">
+              这个板块取不到成分股行情
+            </p>
+          </div>
+
+          <div v-else-if="data.leaders.available" class="leaders">
             <article v-for="l in data.leaders.top.slice(0, 8)" :key="l.code" class="leader">
               <div class="leader-top">
                 <span class="boards" :class="{ hot: l.boards >= 3 }">{{ l.boards }}板</span>
@@ -346,65 +474,134 @@ onMounted(load)
 }
 
 /* ---------------------------------------------------------------- 主线 */
-.themes {
+/*
+ * 一块板块一张卡，卡片内部三段：谁（名 + 涨幅 + 家数）→ 为什么（催化）
+ * → 谁在带头（3 只龙头）。不用「热度条」这种抽象刻度，这块的信息量在
+ * 文字里，不在数值大小上。
+ */
+.lines {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(184px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(292px, 1fr));
   gap: 10px;
   padding: 14px 16px;
   border-top: 1px solid var(--af-border);
 }
-.theme {
-  padding: 10px 12px;
+.line {
+  padding: 11px 12px;
   border: 1px solid var(--af-border);
-  border-left: 3px solid var(--af-ink-4);
   border-radius: var(--af-radius-sm);
   background: var(--af-surface-2);
 }
-.theme.phase-start {
-  border-left-color: var(--af-brand);
-}
-.theme.phase-up {
-  border-left-color: var(--af-up);
-}
-.theme.phase-hot {
-  border-left-color: var(--af-warn);
-}
-.theme.phase-down {
-  border-left-color: var(--af-down);
-}
-.theme-head {
+.line-top {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
 }
-.theme-name {
+.line-name {
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--af-ink);
 }
-.theme-pct {
-  font-size: 13px;
+.line-count {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--af-ink);
   font-variant-numeric: tabular-nums;
 }
-.theme-meta {
+.line-count em {
+  margin-left: 2px;
+  font-size: 11px;
+  font-weight: 400;
+  font-style: normal;
+  color: var(--af-ink-3);
+}
+.line-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
   margin-top: 3px;
   color: var(--af-ink-3);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
-.theme-tags {
+
+/* 催化文案是整块卡片的主体：限两行，全文放 title。
+   行数放开会让相邻卡片高度差到两倍，网格对不齐。 */
+.why {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--af-ink-2);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.why li {
+  position: relative;
+  padding-left: 9px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.why li + li {
+  margin-top: 3px;
+}
+.why li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 7px;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--af-ink-4);
+}
+
+.leads {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--af-border);
+}
+.lead {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 7px;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
 }
-.mini {
-  padding: 1px 6px;
-  border-radius: 4px;
+.lead + .lead {
+  margin-top: 4px;
+}
+.lead-boards {
+  flex: none;
+  min-width: 26px;
+  padding: 0 4px;
+  border-radius: 3px;
   background: var(--af-surface-3);
+  color: var(--af-ink-2);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 15px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.lead-boards.hot {
+  background: var(--af-up-soft);
+  color: var(--af-up);
+}
+.lead-name {
+  flex: none;
+  font-size: 12.5px;
+  color: var(--af-ink);
+}
+.lead-why {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--af-ink-3);
   font-size: 11px;
-  white-space: nowrap;
 }
 
 /* ---------------------------------------------------------------- 两栏 */
@@ -457,12 +654,21 @@ onMounted(load)
   height: 34px;
   font-size: 12.5px;
   border-bottom: 1px solid var(--af-border);
+  cursor: pointer;
 }
 .board-row:last-child {
   border-bottom: 0;
 }
 .board-row:hover {
   background: var(--af-surface-2);
+}
+/* 选中行：左侧竖条 + 底色。只变背景不够，一屏十几行里看不出焦点在哪 */
+.board-row.on {
+  background: var(--af-brand-soft);
+  box-shadow: inset 2px 0 0 var(--af-brand);
+}
+.board-row.on .name {
+  color: var(--af-brand);
 }
 .rank {
   color: var(--af-ink-4);
@@ -547,6 +753,66 @@ onMounted(load)
   font-weight: 600;
   color: var(--af-ink);
   font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------- 成分股 */
+.link-btn {
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--af-brand);
+  font-size: 12px;
+  cursor: pointer;
+}
+.link-btn:hover {
+  text-decoration: underline;
+}
+/* 加载时列表是空的，不给最小高度面板会塌成一条线，点一下像整块消失了 */
+.stocks {
+  min-height: 220px;
+  border-top: 1px solid var(--af-border);
+}
+.stock-head,
+.stock-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 56px 68px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px;
+}
+.stock-head {
+  height: 28px;
+  border-bottom: 1px solid var(--af-border);
+  color: var(--af-ink-3);
+  font-size: 11px;
+}
+.stock-row {
+  height: 32px;
+  border-bottom: 1px solid var(--af-border);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.stock-row:last-child {
+  border-bottom: 0;
+}
+.stock-row:hover {
+  background: var(--af-surface-2);
+}
+.more {
+  margin: 0;
+  padding: 8px 16px;
+  color: var(--af-ink-4);
+  font-size: 11px;
+  text-align: center;
+}
+.lu {
+  margin-left: 5px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--af-up-soft);
+  color: var(--af-up);
+  font-size: 10px;
+  font-style: normal;
 }
 
 /* ---------------------------------------------------------------- 龙头 */

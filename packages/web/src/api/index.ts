@@ -54,6 +54,8 @@ import type {
   LabPlanCard,
   StrategyDocItem,
   HotspotData,
+  HotLines,
+  SectorStocks,
 } from '@/types'
 
 export const api = {
@@ -71,6 +73,12 @@ export const api = {
   /** 市场热点：板块榜 / 龙头 / 周期相位 / 炒作主线 */
   hotspot: (window = 5, limit = 12) =>
     http.get<HotspotData>('/market/hotspot', { params: { window, limit } }),
+  /** 今日炒作主线：原因板块 + 催化 + 3 只龙头。只有一次上游请求，先渲染它 */
+  hotlines: (limit = 10) =>
+    http.get<HotLines>('/market/hotlines', { params: { limit } }),
+  /** 板块成分股：行业传板块名，概念传 gn_xxx 代码 */
+  sectorStocks: (kind: 'industry' | 'concept', key: string, limit = 40) =>
+    http.get<SectorStocks>('/market/sector-stocks', { params: { kind, key, limit } }),
   quotes: (codes?: string[]) =>
     http.get<Quote[]>('/market/quote', { params: codes?.length ? { codes: codes.join(',') } : {} }),
   bars: (params: { code: string; freq?: string; adjust?: string; limit?: number; indicators?: string }) =>

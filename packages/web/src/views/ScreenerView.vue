@@ -342,7 +342,9 @@ onMounted(async () => {
             />
           </el-tooltip>
           <div class="topn">
-            <span class="muted">Top N</span>
+            <el-tooltip content="这次最多返回多少只候选股" placement="top">
+              <span class="muted">选几只</span>
+            </el-tooltip>
             <el-input-number v-model="topN" :min="1" :max="40" :step="5" size="small" controls-position="right" />
           </div>
           <el-button type="primary" :icon="RefreshRight" :loading="loading" @click="run">运行</el-button>

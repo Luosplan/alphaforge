@@ -127,19 +127,39 @@ def _live_params(strategy: str) -> dict:
     return harness.clamp_params(live, _live_spec(strategy))
 
 
+_DECLARED_KEYS = ("top_n", "max_per_industry", "stop_atr", "tp1_atr",
+                  "tp2_atr", "time_stop", "trail_atr", "trail_give")
+
+
+def _declared_rev(spec: dict) -> str:
+    """声明风控参数的指纹，用来判断账户里那份采纳结果是否已过期。"""
+    return "|".join(f"{k}={spec.get(k)}" for k in _DECLARED_KEYS)
+
+
 def _account(strategy: str, spec: dict, capital: float | None = None) -> dict:
     """取账户；没有就开一个。
 
-    spec 的刷新规则：账户**从未进化过**、或者**从未真正开始交易**（没有任何
-    成交与持仓）时，跟着源策略走。一旦采纳过进化结果**并且已经用它交易过**，
-    账户里的 spec 就是用户认可的那一版，不能被「策略库里那条原始策略」
-    每次请求都覆盖掉——否则进化白跑，而且没有任何提示。
+    spec 的主权划分：**结构归代码，权重归账户**。
 
-    「空账户也刷新」这条是补的漏洞：trend 账户曾经采纳过一次进化，参数被
-    推到 top_n=7 / 同行业上限 4 / 时间止损 30 天，但那份参数**一笔都没成交过**。
-    它既不是用户要的策略（超短），也不代表任何已经发生的交易，却因为
-    generation=1 被永久冻结。空账户没有任何历史包袱，让它跟着当前策略走
-    才是对的。
+    采纳过进化之后，账户里那组权重就是唯一在用的策略，代码里的基线权重
+    不再参与——两套并存只会互相打脸：`paper` 读 `account["spec"]` 选股，
+    回测读 `_live_spec`，谁赢取决于调用的先后。
+
+    但整份快照一起冻结是错的：`filters` / `sort` / 池子上限是策略的身份，
+    不是进化搜出来的东西。打板账户曾经因此停在三个月前的定义上
+    （`top_n=3`、`sort: limit_cnt desc`），代码写的是「1~2 连板、按题材强度
+    排序」，账户却按最高板选，11-27 的候选里混进 4 连板的 002144——页面上
+    看不出来，数字也像跑过的。
+
+    反过来，没进化过的账户必须跟着声明值走，否则改了 `time_stop` 这类
+    参数，老账户还按开户那天抄的值跑。以前这条还带一个 `generation = 0`
+    的副作用：空账户一同步就把「已采纳」抹掉，进化结果白跑。现在不了——
+    进化过就不再退回原策略，要退回就用「清空模拟盘」，那是显式动作。
+
+    但「永不退回」会卡死另一种情况：声明的风控参数被改写，说明策略本身
+    换了版本，账户里那份采纳是基于旧版本搜出来的，继续用就是拿旧解跑新题。
+    所以再补一道声明指纹：`params_rev` 与当前声明不一致就重新基准化。
+    声明不动时进化结果照常有效，这是两个不同的触发条件。
     """
     lab = get_lab()
     acc = lab.account(strategy)
@@ -148,29 +168,25 @@ def _account(strategy: str, spec: dict, capital: float | None = None) -> dict:
                                   capital=capital or paper.LIVE_CAPITAL)
         lab.put_account(acc)
         return acc
-    untouched = not (acc.get("trades") or acc.get("positions"))
-    if int(acc.get("generation") or 0) == 0 or untouched:
-        acc["spec"] = spec
-        acc["name"] = spec.get("name") or acc["name"]
-        # 结构参数也跟随 spec 刷新，但**只在账户还空着的时候**：已经按旧
-        # top_n 建过仓，中途换参数会让计划卡与账本对不上。
-        if untouched:
-            params = dict(acc.get("params") or {})
-            for key in paper.PARAM_KEYS:
-                if spec.get(key) is not None:
-                    params[key] = spec[key]
-            # 买点属性也要跟着策略走。空账户没有历史包袱，但它落盘的那份
-            # params 是开户那天抄的；策略改了出手窗口（比如打板从「昨日烂板」
-            # 改成「今日涨停池 + 高开 1%~7%」），不同步就会出现「账户还在按
-            # 上一版规则挂单」——页面上看不出任何异常，成交价却对不上。
-            for key in ("gap_band", "gap_gate", "weak_participate",
-                        "need_limit_close", "limit_close_frac", "allow_add",
-                        "weak_huddle"):
-                if key in spec:
-                    params[key] = spec[key]
-            acc["params"] = params
-            # 参数被换回策略定义，那一次「已采纳」就不再适用
-            acc["generation"] = 0
+    acc["spec"] = _live_spec(strategy)
+    acc["name"] = spec.get("name") or acc["name"]
+    rev = _declared_rev(spec)
+    if int(acc.get("generation") or 0) == 0 or acc.get("params_rev") != rev:
+        params = dict(acc.get("params") or {})
+        for key in paper.PARAM_KEYS:
+            if spec.get(key) is not None:
+                params[key] = spec[key]
+        # 买点属性也要跟着策略走。账户落盘的那份 params 是开户那天抄的；
+        # 策略改了出手窗口（比如打板从「昨日烂板」改成「今日涨停池 +
+        # 高开 1%~7%」），不同步就会出现「账户还在按上一版规则挂单」。
+        # `trail_atr` 不在 `PARAM_KEYS` 里（不进基因组），但同样得跟着声明走。
+        for key in ("gap_band", "gap_gate", "weak_participate",
+                    "need_limit_close", "limit_close_frac", "allow_add",
+                    "weak_huddle", "trail_atr", "trail_give"):
+            if key in spec:
+                params[key] = spec[key]
+        acc["params"] = params
+        acc["params_rev"] = rev
     # 择时周期**不跟着上面那条规则冻结**，每次都从 spec 同步过来。
     #
     # 原因：它不是仓位参数。改 `market_ma` 只影响「以后还开不开新仓」，
@@ -184,6 +200,12 @@ def _account(strategy: str, spec: dict, capital: float | None = None) -> dict:
         params = dict(acc.get("params") or {})
         params["market_ma"] = live_ma
         acc["params"] = params
+    # 最终一道钳制：撮合层读的是账户里这份 params，回测读的是 `_live_params`
+    # 那份。两者的差别必须为零，否则同一笔委托在页面上和回测里是两个数——
+    # `tp2_atr` 上界从 10 降到 6 之后，老账户里存的 10 会一直让撮合层
+    # 按「目标价 +200%」等止盈，而回测早就在 6 倍 ATR 清仓了。
+    # `clamp_params` 只收窄已存在的键，不会补新键，对空账户无害。
+    acc["params"] = harness.clamp_params(acc.get("params") or {}, spec)
     return acc
 
 

@@ -17,7 +17,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Delete, Edit } from '@element-plus/icons-vue'
+import { ArrowRight, Delete, Edit, TopRight } from '@element-plus/icons-vue'
 import { api, type LabStrategyDetail } from '@/api'
 import type {
   FieldMeta,
@@ -29,8 +29,8 @@ import type {
   Strategy,
 } from '@/types'
 import { fmtMoney, fmtPct, toneOf } from '@/utils/format'
-import Sparkline from '@/components/Sparkline.vue'
 import EquityChart from '@/components/EquityChart.vue'
+import PlayBook from '@/components/PlayBook.vue'
 import StrategyEditor from '@/components/StrategyEditor.vue'
 
 const router = useRouter()
@@ -439,12 +439,18 @@ function px(value: number | null | undefined): string {
   return Number(value).toFixed(2)
 }
 
-function navValues(row: LabStrategyRow | null): number[] {
-  return (row?.backtest?.equity ?? []).map((e) => e.value)
-}
-
 function openStock(code: string) {
   router.push({ name: 'market', query: { code } })
+}
+
+/** 计划卡详情抽屉。整卡点击看细节，跳行情留给右上角那个单独按钮——
+ *  以前整卡点击就是跳走，想核对一下止损位也得丢掉当前策略上下文。 */
+const planOpen = ref(false)
+const planDetail = ref<LabPlanCard | null>(null)
+
+function openPlan(p: LabPlanCard) {
+  planDetail.value = p
+  planOpen.value = true
 }
 
 /** 净值曲线归一到 100，和沪深300 同轴对比；否则一边 100 万一边 100 点没法看 */
@@ -978,14 +984,15 @@ onBeforeUnmount(stopPoll)
                         <span v-if="s.generation" class="chip brand">{{ s.generation }} 代</span>
                         <span v-if="s.paper?.is_stale" class="chip warn">待推进</span>
                       </div>
-                      <div class="scard-curve" @click.stop>
-                        <Sparkline
-                          v-if="s.backtest?.available"
-                          :values="navValues(s)"
-                          :tone="toneOf(s.backtest.metrics.total_return)"
-                          :height="28"
-                        />
-                      </div>
+                      <el-button
+                        class="scard-open"
+                        size="small"
+                        text
+                        @click.stop="activeId = s.id"
+                      >
+                        详情
+                        <el-icon class="scard-open-ic"><ArrowRight /></el-icon>
+                      </el-button>
                     </header>
                     <p class="scard-desc">{{ s.desc || '用户自定义策略' }}</p>
                     <div class="scard-metrics">
@@ -1029,6 +1036,7 @@ onBeforeUnmount(stopPoll)
                     <footer class="scard-ops" @click.stop>
                       <el-button
                         size="small"
+                        text
                         :loading="busy === s.id"
                         @click="runBacktest(s.id)"
                       >
@@ -1036,6 +1044,7 @@ onBeforeUnmount(stopPoll)
                       </el-button>
                       <el-button
                         size="small"
+                        text
                         :loading="busy === `tick:${s.id}`"
                         @click="tick(s.id)"
                       >
@@ -1043,9 +1052,6 @@ onBeforeUnmount(stopPoll)
                       </el-button>
                       <el-button size="small" text @click="resetPaper(s.id)">
                         清空模拟盘
-                      </el-button>
-                      <el-button size="small" text type="primary" @click="activeId = s.id">
-                        详情
                       </el-button>
                     </footer>
                   </article>
@@ -1075,17 +1081,17 @@ onBeforeUnmount(stopPoll)
                       </span>
                     </header>
                     <div class="pcards">
-                      <article v-for="p in g.items" :key="p.plan_id" class="pcard">
+                      <article
+                        v-for="p in g.items"
+                        :key="p.plan_id"
+                        class="pcard"
+                        @click="openPlan(p)"
+                      >
                         <header class="pcard-head">
-                          <button
-                            type="button"
-                            class="pcard-stock"
-                            :title="`查看 ${p.name} 行情详情`"
-                            @click="openStock(p.code)"
-                          >
+                          <div class="pcard-stock">
                             <span class="pcard-name">{{ p.name }}</span>
                             <span class="pcard-code num">{{ p.code }}</span>
-                          </button>
+                          </div>
                           <div class="pcard-tags">
                             <span
                               class="pill"
@@ -1096,12 +1102,22 @@ onBeforeUnmount(stopPoll)
                             <span v-if="(planOverlap[p.code] ?? 0) > 1" class="chip brand x2">
                               {{ planOverlap[p.code] }} 策略共选
                             </span>
+                            <button
+                              type="button"
+                              class="pcard-jump"
+                              :title="`打开 ${p.name} 的行情`"
+                              @click.stop="openStock(p.code)"
+                            >
+                              <el-icon><TopRight /></el-icon>
+                            </button>
                           </div>
                         </header>
                         <div class="pcard-meta muted">
                           <span>{{ p.industry || '—' }}</span>
                           <span class="dot">·</span>
-                          <span class="num">现价 {{ px(p.live_price ?? p.ref_price) }}</span>
+                          <span class="num">
+                            {{ p.live_price ? '现价' : '参考价' }} {{ px(p.live_price ?? p.ref_price) }}
+                          </span>
                           <span class="dot">·</span>
                           <span class="num">置信 {{ p.confidence }}</span>
                         </div>
@@ -1154,12 +1170,16 @@ onBeforeUnmount(stopPoll)
                             {{ orderPx(p) }}{{ orderQty(p) }}
                           </span>
                         </div>
+                        <div v-if="p.playbook?.length" class="pcard-script">
+                          <span class="pcard-script-title">明日操作</span>
+                          <PlayBook :steps="p.playbook" :limit="3" />
+                        </div>
                         <p v-if="p.llm?.reason" class="p-llm" :title="p.llm.reason">
                           模型：{{ p.llm.reason }}
                         </p>
                         <footer class="pcard-foot">
-                          <el-button size="small" text type="primary" @click="openStock(p.code)">
-                            查看行情
+                          <el-button size="small" text type="primary" @click.stop="openPlan(p)">
+                            计划详情
                           </el-button>
                         </footer>
                       </article>
@@ -1446,7 +1466,8 @@ onBeforeUnmount(stopPoll)
                             </span>
                           </div>
                           <div class="mp-zones num">
-                            建仓 {{ px(p.zones.entry.low) }}–{{ px(p.zones.entry.high) }} · 现价
+                            建仓 {{ px(p.zones.entry.low) }}–{{ px(p.zones.entry.high) }} ·
+                            {{ p.live_price ? '现价' : '参考价' }}
                             <b>{{ px(p.live_price ?? p.ref_price) }}</b> · 止损
                             <span class="down">{{ px(p.zones.stop.high) }}</span>
                             <template v-if="p.stop_distance_pct != null">
@@ -1757,6 +1778,130 @@ onBeforeUnmount(stopPoll)
       </section>
     </div>
 
+    <el-drawer
+      v-model="planOpen"
+      :title="planDetail ? `${planDetail.name} · 计划详情` : '计划详情'"
+      size="420px"
+      direction="rtl"
+    >
+      <template v-if="planDetail">
+        <div class="pd-ident">
+          <div class="pd-l">
+            <span class="pd-code num">{{ planDetail.code }}</span>
+            <span class="pd-ind">{{ planDetail.industry || '—' }}</span>
+          </div>
+          <div class="pd-r">
+            <span class="pd-price num">{{ px(planDetail.live_price ?? planDetail.ref_price) }}</span>
+            <span class="pd-hint">{{ planDetail.live_price ? '现价' : '参考价' }}</span>
+          </div>
+        </div>
+
+        <div class="pd-status">
+          <span class="pill" :class="planStateTone(planDetail)">
+            {{ planStateLabel(planDetail) }}
+          </span>
+          <span class="chip">{{ planDetail.strategy_name }}</span>
+          <span class="chip">{{ planDetail.signal_label }}</span>
+          <span v-if="planDetail.llm?.verdict === 'skip'" class="chip warn">模型否决</span>
+        </div>
+
+        <section v-if="planDetail.playbook?.length" class="pd-block">
+          <div class="pd-title">明日操作</div>
+          <PlayBook :steps="planDetail.playbook" />
+        </section>
+
+        <section class="pd-block">
+          <div class="pd-title">价格区间</div>
+          <div class="pd-grid">
+            <div><span class="k">参考价</span><b class="num">{{ px(planDetail.ref_price) }}</b></div>
+            <div>
+              <span class="k">买点</span>
+              <b class="num">
+                <template v-if="planDetail.entry_rule">{{ planDetail.entry_rule }}</template>
+                <template v-else>
+                  {{ px(planDetail.zones.entry.low) }} – {{ px(planDetail.zones.entry.high) }}
+                </template>
+              </b>
+            </div>
+            <div><span class="k">止损</span><b class="num down">{{ px(planDetail.zones.stop.high) }}</b></div>
+            <div>
+              <span class="k">距止损</span>
+              <b class="num down">
+                {{ planDetail.stop_distance_pct == null ? '—' : fmtPct(planDetail.stop_distance_pct) }}
+              </b>
+            </div>
+            <div>
+              <span class="k">第一目标</span>
+              <b class="num up">{{ px(planDetail.zones.target[0]?.high) }}</b>
+            </div>
+            <div>
+              <span class="k">第二目标</span>
+              <b class="num up">{{ px(planDetail.zones.target[1]?.high) }}</b>
+            </div>
+          </div>
+          <p v-if="planDetail.zones.add?.condition" class="pd-note">
+            加仓：{{ planDetail.zones.add.condition }}
+          </p>
+        </section>
+
+        <section class="pd-block">
+          <div class="pd-title">仓位与风险</div>
+          <div class="pd-grid">
+            <div><span class="k">计划股数</span><b class="num">{{ planDetail.sizing.shares.toLocaleString() }} 股</b></div>
+            <div><span class="k">占总仓</span><b class="num">{{ planDetail.sizing.weight_pct }}%</b></div>
+            <div><span class="k">单笔风险</span><b class="num">{{ planDetail.sizing.risk_per_trade_pct }}%</b></div>
+            <div><span class="k">最大亏损</span><b class="num down">{{ fmtMoney(planDetail.sizing.max_loss, 0) }}</b></div>
+            <div><span class="k">盈亏比</span><b class="num">{{ planDetail.rr }}</b></div>
+            <div><span class="k">时间止损</span><b class="num">{{ planDetail.time_stop_days }} 个交易日</b></div>
+          </div>
+        </section>
+
+        <section class="pd-block">
+          <div class="pd-title">计划说明</div>
+          <div class="pd-kv"><span class="k">生成日</span><span class="v num">{{ planDetail.as_of }}</span></div>
+          <div class="pd-kv"><span class="k">可执行日</span><span class="v num">{{ planDetail.executable_from }}</span></div>
+          <div class="pd-kv"><span class="k">置信度</span><span class="v num">{{ planDetail.confidence }}</span></div>
+          <div v-if="planDetail.rank" class="pd-kv">
+            <span class="k">选股排名</span><span class="v num">第 {{ planDetail.rank }} 名</span>
+          </div>
+          <div v-if="planDetail.score != null" class="pd-kv">
+            <span class="k">综合得分</span><span class="v num">{{ planDetail.score }}</span>
+          </div>
+        </section>
+
+        <section v-if="planDetail.reason?.positive?.length" class="pd-block">
+          <div class="pd-title">入选理由</div>
+          <ul class="pd-list">
+            <li v-for="(r, i) in planDetail.reason.positive" :key="`p${i}`">{{ r }}</li>
+          </ul>
+        </section>
+
+        <section v-if="planDetail.reason?.negative?.length" class="pd-block">
+          <div class="pd-title">风险点</div>
+          <ul class="pd-list warn">
+            <li v-for="(r, i) in planDetail.reason.negative" :key="`n${i}`">{{ r }}</li>
+          </ul>
+        </section>
+
+        <section v-if="planDetail.invalidation?.length" class="pd-block">
+          <div class="pd-title">失效条件</div>
+          <ul class="pd-list">
+            <li v-for="(r, i) in planDetail.invalidation" :key="`i${i}`">{{ r }}</li>
+          </ul>
+        </section>
+
+        <section v-if="planDetail.llm?.reason" class="pd-block">
+          <div class="pd-title">模型复核</div>
+          <p class="pd-note">{{ planDetail.llm.reason }}</p>
+        </section>
+
+        <div class="pd-foot">
+          <el-button @click="openStock(planDetail.code)">打开行情</el-button>
+          <el-button type="primary" @click="planOpen = false">知道了</el-button>
+        </div>
+      </template>
+    </el-drawer>
+
     <StrategyEditor
       v-model="editorOpen"
       :fields="fields"
@@ -1896,6 +2041,34 @@ onBeforeUnmount(stopPoll)
   border: 1px solid var(--af-border-strong);
   border-radius: 10px;
   background: var(--af-surface);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.pcard:hover {
+  border-color: color-mix(in srgb, var(--af-brand) 34%, var(--af-border-strong));
+  background: color-mix(in srgb, var(--af-brand) 2%, var(--af-surface));
+}
+
+/* 卡片右上角那个跳行情的小按钮：整卡点击已经给了详情，跳转必须显式 */
+.pcard-jump {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--af-border);
+  border-radius: 5px;
+  background: var(--af-surface-2);
+  color: var(--af-ink-3);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+
+.pcard-jump:hover {
+  border-color: color-mix(in srgb, var(--af-brand) 40%, var(--af-border));
+  color: var(--af-brand);
 }
 
 .pcard-head {
@@ -1910,15 +2083,7 @@ onBeforeUnmount(stopPoll)
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
-}
-
-.pcard-stock:hover .pcard-name {
-  color: var(--af-brand);
+  min-width: 0;
 }
 
 .pcard-name {
@@ -2021,6 +2186,150 @@ onBeforeUnmount(stopPoll)
 .pcard-foot {
   display: flex;
   justify-content: flex-end;
+}
+
+.pcard-script {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--af-border);
+}
+
+.pcard-script-title {
+  font-size: 10px;
+  color: var(--af-ink-3);
+  letter-spacing: 0.02em;
+}
+
+/* ---------------------------------------------------------------- 计划卡详情抽屉 */
+.pd-ident {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--af-border);
+}
+
+.pd-l {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.pd-code {
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.pd-ind {
+  font-size: 11.5px;
+  color: var(--af-ink-3);
+}
+
+.pd-r {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+}
+
+.pd-price {
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.pd-hint {
+  font-size: 10.5px;
+  color: var(--af-ink-4);
+}
+
+.pd-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0 4px;
+}
+
+.pd-block {
+  padding: 12px 0;
+  border-bottom: 1px dashed var(--af-border);
+}
+
+.pd-block:last-of-type {
+  border-bottom: 0;
+}
+
+.pd-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--af-ink-4);
+  letter-spacing: 0.04em;
+  margin-bottom: 8px;
+}
+
+.pd-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+
+.pd-grid > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pd-grid .k,
+.pd-kv .k {
+  font-size: 11px;
+  color: var(--af-ink-4);
+}
+
+.pd-grid b {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pd-kv {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 3px 0;
+  font-size: 12.5px;
+}
+
+.pd-kv .v {
+  color: var(--af-ink-2);
+}
+
+.pd-note {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--af-ink-3);
+}
+
+.pd-list {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--af-ink-2);
+}
+
+.pd-list.warn {
+  color: var(--af-warn);
+}
+
+.pd-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 14px;
 }
 
 .p-status.up {
@@ -2860,9 +3169,33 @@ onBeforeUnmount(stopPoll)
   font-weight: 650;
 }
 
-.scard-curve {
+/* 右上角「详情」：原先这里放的是迷你净值曲线，读不出量级还占掉标题右侧，
+   换成一个显式入口——曲线本身在详情页里有完整的一张。 */
+.scard-open {
   flex: none;
-  width: 96px;
+  padding: 2px 6px;
+}
+
+.scard-open-ic {
+  margin-left: 1px;
+  font-size: 10px;
+}
+
+/* 卡片里的文字按钮（右上角详情 + 底部三个操作）统一成一套：同字号、同颜色、
+   同 hover。以前底部两个带边框、两个纯文字，还有一个被挤到第二行。 */
+.scard-open,
+.scard-ops :deep(.el-button) {
+  margin-left: 0;
+  padding: 4px 6px;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--af-brand);
+}
+
+.scard-open:hover,
+.scard-ops :deep(.el-button:hover) {
+  color: var(--af-brand);
+  background: color-mix(in srgb, var(--af-brand) 8%, transparent);
 }
 
 .scard-desc {
@@ -2899,11 +3232,13 @@ onBeforeUnmount(stopPoll)
   white-space: nowrap;
 }
 
+/* 一排操作必须保持一行：换行之后「详情」会被挤到第二行，看起来像两种层级的按钮。
+   卡片最窄 320px，去掉重复的「详情」之后三个按钮有余量。 */
 .scard-ops {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
 }
 
 @media (max-width: 1439px) {

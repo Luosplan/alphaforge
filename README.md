@@ -45,6 +45,7 @@ Docker 镜像从 ~900MB 降到 ~180MB，也避免二进制 wheel 与 Python 版�
 | 指数成分股               | 东财 `datacenter` `RPT_INDEX_TS_COMPONENT` | 每次同步           |
 | **实时报价（个股 + 指数）**   | **新浪** `hq.sinajs.cn` **批量**             | **盘中 3 秒**     |
 | **当日分时（逐分钟 + 均价线）** | **新浪** `CN_MinlineService`               | **盘中 20 秒**    |
+| **涨停原因与题材催化**      | **同花顺** `limit_up_pool` / `block_top`     | **盘中 5 分钟**    |
 
 复权不用比例近似，而是**由分红送配精确推算**：
 

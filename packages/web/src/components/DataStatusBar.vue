@@ -24,9 +24,12 @@ const coverage = computed(() => {
   return symbols ? `全 A ${symbols} 只` : '尚未同步'
 })
 
+/** 盘中报实时时刻，收官报日线截止日。只写「截至 11-27」会让人以为数据停了 */
 const asOf = computed(() => {
   const date = status.value?.trade_date
-  return date ? `截至 ${date}` : '无行情数据'
+  if (!date) return '无行情数据'
+  const ts = store.market?.live_ts
+  return ts && ts.length >= 16 ? `实时 ${ts.slice(11, 16)} · 日线 ${date}` : `截至 ${date}`
 })
 
 const dbSize = computed(() => {

@@ -59,7 +59,6 @@ export const useAppStore = defineStore('app', {
   getters: {
     isMobile: (s) => s.device === 'mobile',
     isTablet: (s) => s.device === 'tablet',
-    tradeDate: (s) => s.market?.trade_date ?? '--',
     accountName: (s) => s.meta?.account.name ?? 'A 股主账户',
     accountMode: (s) => s.meta?.account.mode ?? '本地模拟盘',
     /** 板块键 → 是否已开通。未加载设置前一律视为可买，避免首帧误报 */

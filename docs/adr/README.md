@@ -13,3 +13,6 @@
 | [0009](0009-two-strategies-limit-up-and-swing.md) | 策略集收敛为「打板 + 波段」，弱转强降级为出手时机 | 已采纳 |
 | [0010](0010-journal-experience-loop.md) | 复盘经验库：把「为什么没买」变成下一轮选股的输入 | 已采纳 |
 | [0011](0011-second-board-strategy-and-lab-roster.md) | 第三条战法「一进二」与实验室左栏战法清单 | 已采纳 |
+| [0012](0012-daban-drop-volratio-weight.md) | 打板摘掉量比权重，账户快照的旧权重一并清退 | 已采纳 |
+| [0013](0013-exit-params-recalibration.md) | 退出参数按网格重标，账户参数改为「结构归代码、权重归账户」 | 已采纳 |
+| [0014](0014-hotspot-by-limit-up-reason.md) | 热点主线改由涨停原因聚合，板块分组不再参与判断 | 已采纳 |

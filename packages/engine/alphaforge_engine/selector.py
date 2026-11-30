@@ -64,8 +64,14 @@ STRATEGIES: list[dict] = [
         "name": "打板",
         "desc": "今日涨停池只做 1~2 板取前 1，情绪≥2，持有 3 日，高开 1%~5% 且量比≥1.2",
         # 权重只做排序，不做准入：买什么由 filters（涨停池）与连板区间定义。
-        "weights": {"ind_limit_cnt": 0.26, "volratio": 0.28,
-                    "ind_strength": 0.28, "ind_rank_pct": 0.18},
+        #
+        # `volratio` 从权重里摘掉，只保留 filters 里的 `>= 1.2` 门槛。它作为加分项
+        # 是纯噪声：同一 panel 上只改这一项，250 天 −28.54% → −7.99%、回撤
+        # −38.42% → −28.99%、胜率 40.0% → 48.15%，60 天 −18.82% → −3.75%。
+        # 反过来取负权重更差（250 天 −25.34%），"缩量封板更强"在长样本上不成立。
+        # 门槛保留：量比低于 1.2 的涨停本来就不该进池子。
+        "weights": {"ind_limit_cnt": 0.36, "ind_strength": 0.39,
+                    "ind_rank_pct": 0.25},
         "filters": [
             {"field": "limit_up", "op": "is", "value": True},
             {"field": "amount", "op": ">=", "value": 0.5},
@@ -98,10 +104,30 @@ STRATEGIES: list[dict] = [
         "top_n": 1,
         "max_per_industry": 2,
         "max_weight": 0.50,
+        # 退出三档重标。账户里那份采纳值是 stop 2.86 / tp1 1.39 / tp2 6.0 /
+        # time_stop 7，250 天 +1.64%、胜率 51.7%、回撤 −25.1%、最差单笔 −13.3%。
+        # 网格扫 3465 组后取 2.2 / 1.8 / 3.0 / 3：+17.43%、胜率 57.6%、
+        # 回撤 −15.5%、最差单笔 −10.2%、止损笔数 3→1。三项指标同时改善。
+        # 不是从噪声里抠出来的点：stop 2.0~2.6 配合同一组止盈都在
+        # +14.95%~+17.43%、胜率恒 57.58%，是一段平台。
+        # time_stop 回到声明的 3 天——打板的确认发生在「明天还敢不敢高开」，
+        # 持到第 7 天题材已经凉了，那 11 笔时间止损净亏 3.5 万纯属交手续费。
         "time_stop": 3,
-        "stop_atr": 1.1,
-        "tp1_atr": 2.2,
-        "tp2_atr": 4.5,
+        "stop_atr": 2.2,
+        "tp1_atr": 1.8,
+        "tp2_atr": 3.0,
+        # 移动止盈：收盘浮盈回吐 30% 就走。上面那组退出参数留下的问题——
+        # 打板仓位平均峰值浮盈 +7.9%、最终只拿到 +1.6%，回吐 6 个点——
+        # 靠它收回来。25 笔里 20 笔是「时间止损」按开盘价离场，那条规则
+        # 根本不看价格，涨到 +8% 还是跌到 −2%，到第 3 天开盘一样走。
+        #
+        # 为什么是 0.3 而不是更松的 0.6/0.7：整个 0.2~0.9 区间都优于关闭
+        # （收益 30.4%~39.0%，基线 20.7%；回撤 −11.0%~−12.9%，基线 −15.5%；
+        # 胜率 71%~75%，基线 57.6%），说明不是挑出来的尖刺。
+        # 但「去掉收益前三笔之后还剩多少」随 give 单调下降：
+        #   0.2 → +23.4 点、0.3 → +20.7、0.5 → +14.8、0.7 → +15.8、0.9 → +2.8
+        # 也就是越松越依赖少数大票。0.3 落在两者都稳的位置。
+        "trail_give": 0.3,
         # 不看大盘位置：详见文件头「市场定位」那段。
         "market_ma": 0,
         # 情绪闸 ≥2：近 50 个交易日最高连板多数 ≤3，sent=6 会整段零成交，
@@ -126,7 +152,7 @@ STRATEGIES: list[dict] = [
     {
         "id": "second",
         "name": "一进二",
-        "desc": "昨日首板取前 1，情绪≥2、持有 3 日；高开 1.2%~5% 且量比≥1.2 打二板",
+        "desc": "昨日首板取前 1，情绪≥2、持有 6 日；高开 1.2%~5% 且量比≥1.2 打二板",
         # max_weight=0.52 + stop=1.1：80 日模拟盘收益 +6.6→+7.9，胜率不变，回撤约 23%。
         "weights": {"ind_limit_cnt": 0.32, "volratio": 0.26,
                     "ind_strength": 0.26, "ind_rank_pct": 0.16},
@@ -142,10 +168,19 @@ STRATEGIES: list[dict] = [
         "top_n": 1,
         "max_per_industry": 2,
         "max_weight": 0.52,
-        "time_stop": 3,
-        "stop_atr": 1.1,
+        # 原参数 1.1 / 2.2 / 4.5 / 3：250 天 −15.15%、胜率 42.4%、回撤 −28.5%、
+        # 最差单笔 −25.8%（盛达资源，跌停穿损，次日开盘才成交）。
+        # 网格 3465 组取 2.0 / 2.2 / 6.0 / 6：+15.38%、胜率 54.8%、
+        # 回撤 −16.1%、最差单笔 −15.2%。
+        # stop 从 1.1 放宽到 2.0 不是「不设止损」：1.1 ATR 在一进二这种追涨停
+        # 的波动里必然被扫，10 笔止损合计亏 26.7 万，等于把 5 张 TP 单的利润
+        # 全还回去还倒欠。放宽后止损 7 笔，尾部从 −25.8% 收到 −15.2%。
+        # tp2=6.0 是搜索上界，配 tp1=2.2 表达的是「赢单让它跑完」。
+        # time_stop 3→6：声明值 3 天的组合没有一个进 Calmar 前 15。
+        "time_stop": 6,
+        "stop_atr": 2.0,
         "tp1_atr": 2.2,
-        "tp2_atr": 4.5,
+        "tp2_atr": 6.0,
         "market_ma": 0,
         "sent_min_top": 2,
         "weak_participate": True,
@@ -173,6 +208,11 @@ STRATEGIES: list[dict] = [
         # mw=0.23 + tp1=3.0：收益 +11.3→+12.5，回撤 24.4→22.2（离毕业线更远），
         # 胜率 64→62.5（边际，样本 n=24）。再抬仓位回撤会重新顶到 25%。
         "max_weight": 0.23,
+        # stop 3.0 明写进来。此前没声明，账户里靠一份进化留下的 3.03 在跑——
+        # 代码里读不到这个数，`bounds_for` 也没法按它收窄搜索邻域。
+        # 实测 2.2 能到 +40.71%（ts=10），但胜率 62.0%、回撤 −13.87%，
+        # 三项里两项变差，不是 Pareto 改进，所以留在 3.0。
+        "stop_atr": 3.0,
         "tp1_atr": 3.0,
         "tp2_atr": 5.5,
         # 持有 3~8 天。波段吃的是趋势延续，一天不够、两周太久。
@@ -443,6 +483,10 @@ def execute(engine: MarketEngine, spec: dict, top_n: int | None = None,
         if blocked == len(pool):
             return _empty(engine, cfg, "「个人设置 → 购买权限」里没有开通任何板块，"
                                       "开通后才能选股")
+    # 板块权限之后的快照，专供「可买池内排名」用：排名要按**能买的整个板块**
+    # 算，不能按「当天已过过滤的涨停票」算，否则「行业内第几强」会变成
+    # 「这批涨停票里第几强」，口径又和因子表的原始语义分叉。
+    buyable_mask = list(mask)
     # 情绪要在「权限之后、条件之前」算：它是全市场的事，拿策略自己的过滤
     # 条件去算等于「我选不出票所以情绪差」。
     senti = market_sentiment(board, mask)
@@ -466,11 +510,42 @@ def execute(engine: MarketEngine, spec: dict, top_n: int | None = None,
 
     eligible = [(i, sym) for i, sym in enumerate(pool) if mask[i]]
 
+    # `ind_rank_pct` 按**可买池内**重算，不用因子表里那份。
+    #
+    # 因子表那份是全市场按行业排的涨幅名次，而账户只能买主板时，20% 涨跌幅的
+    # 创业板/科创板会把所有主板票压到 78 名之后——拿它打分，等于系统性地惩罚
+    # 自己能买的每一只票。回测面板本来就只装可买的票（`_build` 先按
+    # `buyable` 过滤再截断），两份排名对不上：同一个板块、同一只票，
+    # 回测里是可买范围第 3，选股页里是第 79。
+    local_rank = [50.0] * len(pool)
+    if weights and "ind_rank_pct" in weights:
+        ind_of = board.column("industry")
+        chg = board.column("change_pct")
+        members_of: dict[str, list[int]] = {}
+        for i in range(len(pool)):
+            if buyable_mask[i]:
+                members_of.setdefault(str(ind_of[i] or "其他"), []).append(i)
+        for members in members_of.values():
+            members.sort(key=lambda i: float(chg[i] or 0.0), reverse=True)
+            denom = max(len(members) - 1, 1)
+            for rank, i in enumerate(members):
+                local_rank[i] = round(rank / denom * 100, 1)
+        buyable_idx = [i for i in range(len(pool)) if buyable_mask[i]]
+
     # 因子打分：Z 值在「排除 ST 后的全池」上算，保证不同条件下的分数可比
     z: dict[str, list[float]] = {}
     if weights:
         for key in weights:
             field = FIELD_MAP[key]
+            if key == "ind_rank_pct":
+                # 池外那些行的排名是占位值 50，混进均值/标准差会把整条分布
+                # 压平，可得分的行反而挤在中间。只在可买池内标准化。
+                spread = _zscore([float(local_rank[i]) for i in buyable_idx])
+                col = [0.0] * len(pool)
+                for i, v in zip(buyable_idx, spread):
+                    col[i] = v * field.direction
+                z[key] = col
+                continue
             column = board.column(key)
             z[key] = [v * field.direction for v in _zscore([float(c or 0) for c in column])]
 
@@ -542,11 +617,17 @@ def execute(engine: MarketEngine, spec: dict, top_n: int | None = None,
         a = atr([b["high"] for b in bars], [b["low"] for b in bars], closes, 14)
         contributions = sorted(row["contrib"].items(), key=lambda kv: kv[1], reverse=True)
 
+        # 打分用的是可买池内排名，展示也必须用同一份，否则页面上写着「第 80 名」
+        # 却按「第 3 名」给了正分，用户没法核对分数是怎么来的。
+        src = {k: board.column(k) for k in weights}
+        if "ind_rank_pct" in weights:
+            src["ind_rank_pct"] = local_rank
+
         factors = [
             {
                 "key": k,
                 "label": FIELD_MAP[k].label,
-                "raw": round(float(board.column(k)[i] or 0), 4),
+                "raw": round(float(src[k][i] or 0), 4),
                 "z": round(z[k][i], 3),
                 "weight": weights[k],
                 "contribution": round(row["contrib"][k] * 100, 2),
@@ -559,11 +640,11 @@ def execute(engine: MarketEngine, spec: dict, top_n: int | None = None,
         # TypeError，整个选股接口从「少一条理由」变成「500」。
         if weights:
             positive = [
-                f"{FIELD_MAP[k].label} {float(board.column(k)[i] or 0):+.2f}（z={z[k][i]:+.2f}）"
+                f"{FIELD_MAP[k].label} {float(src[k][i] or 0):+.2f}（z={z[k][i]:+.2f}）"
                 for k, v in contributions[:3] if v > 0
             ]
             negative = [
-                f"{FIELD_MAP[k].label} {float(board.column(k)[i] or 0):+.2f}（z={z[k][i]:+.2f}）"
+                f"{FIELD_MAP[k].label} {float(src[k][i] or 0):+.2f}（z={z[k][i]:+.2f}）"
                 for k, v in contributions[::-1][:2] if v < 0
             ]
         else:

@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { Close } from '@element-plus/icons-vue'
 import type { LiveQuote, PlanCard } from '@/types'
 import { boardClass, fmtPct, toneOf } from '@/utils/format'
+import PlayBook from './PlayBook.vue'
 import ZoneLadder from './ZoneLadder.vue'
 
 const props = defineProps<{
@@ -100,6 +101,12 @@ const signalTone = computed(() => {
         <dd class="num">{{ plan.confidence }}</dd>
       </div>
     </dl>
+
+    <!-- 明日怎么下手：提前一天摆出来，9:25 看竞价时不用再点开详情 -->
+    <div v-if="plan.playbook?.length" class="script">
+      <span class="script-title">明日操作</span>
+      <PlayBook :steps="plan.playbook" :limit="compact ? 3 : 0" />
+    </div>
   </article>
 </template>
 
@@ -292,6 +299,21 @@ const signalTone = computed(() => {
 
 .compact .name {
   font-size: 13.5px;
+}
+
+/* 剧本块和上面的事实项一样，靠一条细线分区，不另起一张卡片 */
+.script {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--af-border);
+}
+
+.script-title {
+  font-size: 10px;
+  color: var(--af-ink-3);
+  letter-spacing: 0.02em;
 }
 
 .compact .px-val {

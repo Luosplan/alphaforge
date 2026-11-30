@@ -359,6 +359,9 @@ class Autopilot:
         try:
             syncer = Syncer(get_market().repo, workers=24)
             written = syncer.refresh_snapshot()
+            # 指数与个股分开刷：`refresh_snapshot` 只覆盖 `snapshot` 表，
+            # 不补这一步指数会一直停在上一个交易日收盘。
+            syncer.refresh_index_quote()
             mkt = get_market()
             breadth = mkt.repo.market_breadth()
             index = mkt.repo.index_quote("000300.SH")
@@ -734,7 +737,8 @@ _pilot: Autopilot | None = None
 # 退出原因的展示顺序：先讲主动兑现的（计划减仓 / 止盈），再讲被动离场的
 # （止损 / 时间止损）。按出现次数排会把「止损 22 次」顶到最前面，
 # 复盘读起来像在宣布一天都在割肉，而实际动作结构是止盈为主。
-_EXIT_ORDER = ("计划减仓", "未封板离场", "TP2 清仓", "TP1 减半", "保本止损", "止损", "时间止损")
+_EXIT_ORDER = ("计划减仓", "未封板离场", "TP2 清仓", "TP1 减半", "移动止盈",
+               "保本止损", "止损", "时间止损")
 
 
 def _write_execution_fills(lab, plan_stats: dict, today_s: str) -> None:

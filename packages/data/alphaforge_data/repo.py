@@ -34,27 +34,6 @@ _CONCEPT_NOISE: frozenset[str] = frozenset({
 })
 
 
-def _persist_tail(pcts: list[float]) -> dict:
-    """板块序列的「当前连涨天数 + 近 5 日阳线占比」。
-
-    连涨从序列末尾往前数，遇阴线即止；阳线占比只看最近 5 根，因为更早的
-    涨跌对「现在还强不强」没有解释力。
-    """
-    if not pcts:
-        return {"streak": 0, "win_rate": 0.0}
-    streak = 0
-    for v in reversed(pcts):
-        if v > 0:
-            streak += 1
-        else:
-            break
-    recent = pcts[-5:]
-    return {
-        "streak": streak,
-        "win_rate": round(sum(1 for v in recent if v > 0) / len(recent) * 100, 1),
-    }
-
-
 class Repo:
     def __init__(self, path: Path | None = None, *, create: bool = True):
         self.path = path or dbm.db_path()
@@ -658,25 +637,26 @@ class Repo:
     def industry_daily_pct(self, days: int = 25) -> dict[str, list[float]]:
         """每个行业逐日的等权平均涨幅，正序，最长 `days` 个交易日。
 
-        「持续性」和「连涨天数」都要这条序列。用窗口函数一次算完所有行业，
-        比按行业循环查（129 次 × 25 天）快两个数量级。
+        「持续性」和「连涨天数」都要这条序列。逐日 join 前一日收盘，不用
+        `LAG() OVER (PARTITION BY code ORDER BY date)`：窗口函数要对整个区间
+        （5000+ 标的 × N 天）排序，25 天实测 1.9 秒；按交易日循环每步只碰
+        一天的行，同样的结果快四倍。口径也与 `industry_rank` 一致——那边
+        也是逐日 join，两处若不同源，连涨天数和 N 日涨幅会互相矛盾。
         """
         dates = self.trading_dates(days + 1)
         if len(dates) < 2:
             return {}
-        rows = self.conn.execute(
-            "WITH r AS ("
-            "  SELECT s.industry AS ind, d.date AS date, d.close AS close,"
-            "         LAG(d.close) OVER (PARTITION BY d.code ORDER BY d.date) AS prev"
-            "  FROM daily d JOIN symbol s ON s.code = d.code"
-            "  WHERE d.date >= ? AND s.industry <> ''"
-            ") "
-            "SELECT ind, date, AVG((close - prev) / prev * 100) "
-            "FROM r WHERE prev > 0 GROUP BY ind, date ORDER BY ind, date", (dates[0],)
-        ).fetchall()
         out: dict[str, list[float]] = {}
-        for ind, _date, pct in rows:
-            out.setdefault(ind, []).append(round(float(pct or 0), 2))
+        for prev, cur in zip(dates, dates[1:]):
+            for ind, pct in self.conn.execute(
+                "SELECT s.industry, AVG((d.close - p.close) / p.close * 100) "
+                "FROM daily d "
+                "JOIN daily p ON p.code = d.code AND p.date = ? "
+                "JOIN symbol s ON s.code = d.code "
+                "WHERE d.date = ? AND p.close > 0 AND s.industry <> '' "
+                "GROUP BY s.industry", (prev, cur)
+            ):
+                out.setdefault(ind, []).append(round(float(pct or 0), 2))
         return out
 
     def concept_rank(self, windows: tuple[int, ...] = (1, 3, 5, 10, 20)) -> dict:
@@ -746,10 +726,8 @@ class Repo:
                 acc[sec]["lead"] = name
                 acc[sec]["lead_code"] = code
 
-        # 连涨天数与阳线占比：读板块自身的近 5 日合成序列
-        for sec, pcts in self.concept_daily_pct(5).items():
-            if sec in acc:
-                acc[sec].update(_persist_tail(pcts))
+        # 连涨天数与阳线占比不在这里算：调用方（`hotspot._score_sectors`）
+        # 已经拿了逐日序列，再算一遍等于多扫一次全市场。这里只给涨幅与宽度。
 
         items = list(acc.values())
         for it in items:
@@ -764,20 +742,67 @@ class Repo:
         dates = self.trading_dates(days + 1)
         if len(dates) < 2:
             return {}
-        rows = self.conn.execute(
-            "WITH r AS ("
-            "  SELECT m.sector_code AS sec, d.date AS date, d.close AS close,"
-            "         LAG(d.close) OVER (PARTITION BY d.code ORDER BY d.date) AS prev"
-            "  FROM daily d JOIN sector_member m ON m.code = d.code"
-            "  WHERE d.date >= ?"
-            ") "
-            "SELECT sec, date, AVG((close - prev) / prev * 100) "
-            "FROM r WHERE prev > 0 GROUP BY sec, date ORDER BY sec, date", (dates[0],)
-        ).fetchall()
         out: dict[str, list[float]] = {}
-        for sec, _date, pct in rows:
-            out.setdefault(sec, []).append(round(float(pct or 0), 2))
+        for prev, cur in zip(dates, dates[1:]):
+            for sec, pct in self.conn.execute(
+                "SELECT m.sector_code, AVG((d.close - p.close) / p.close * 100) "
+                "FROM daily d "
+                "JOIN daily p ON p.code = d.code AND p.date = ? "
+                "JOIN sector_member m ON m.code = d.code "
+                "WHERE d.date = ? AND p.close > 0 "
+                "GROUP BY m.sector_code", (prev, cur)
+            ):
+                out.setdefault(sec, []).append(round(float(pct or 0), 2))
         return out
+
+    def sector_stocks(self, kind: str, key: str, limit: int = 40) -> dict:
+        """板块成分股的当日行情，按涨跌幅降序。
+
+        `key` 行业用板块名、概念用 `gn_xxx` 代码——两种板块的主键本来就不是
+        一回事，调用方手里是哪个就传哪个，不在这里猜。
+        """
+        date = self.trade_date()
+        if not date:
+            return {"date": None, "total": 0, "items": []}
+        if kind == "concept":
+            total = self.conn.execute(
+                "SELECT COUNT(*) FROM factor f "
+                "JOIN sector_member m ON m.code = f.code "
+                "WHERE f.trade_date = ? AND m.sector_code = ?", (date, key)
+            ).fetchone()[0]
+            rows = self.conn.execute(
+                "SELECT f.code, s.name, f.change_pct, f.amount, f.float_mv, f.limit_up "
+                "FROM factor f "
+                "JOIN symbol s ON s.code = f.code "
+                "JOIN sector_member m ON m.code = f.code "
+                "WHERE f.trade_date = ? AND m.sector_code = ? "
+                "ORDER BY f.change_pct DESC, f.amount DESC LIMIT ?",
+                (date, key, limit)
+            ).fetchall()
+        else:
+            total = self.conn.execute(
+                "SELECT COUNT(*) FROM factor f WHERE f.trade_date = ? AND f.industry = ?",
+                (date, key)
+            ).fetchone()[0]
+            rows = self.conn.execute(
+                "SELECT f.code, s.name, f.change_pct, f.amount, f.float_mv, f.limit_up "
+                "FROM factor f JOIN symbol s ON s.code = f.code "
+                "WHERE f.trade_date = ? AND f.industry = ? "
+                "ORDER BY f.change_pct DESC, f.amount DESC LIMIT ?",
+                (date, key, limit)
+            ).fetchall()
+        return {
+            "date": date,
+            "total": int(total or 0),
+            "items": [{
+                "code": code,
+                "name": name,
+                "change_pct": round(float(chg or 0), 2),
+                "amount": round(float(amt or 0), 2),        # 亿元，与 factor 同口径
+                "float_mv": round(float(mv or 0), 2),
+                "limit_up": bool(lim),
+            } for code, name, chg, amt, mv, lim in rows],
+        }
 
     def index_breadth(self, index_code: str, trade_date: str | None = None) -> dict:
         """指数成分的涨跌统计 + 领涨股。只对入库了成分的指数有效。"""

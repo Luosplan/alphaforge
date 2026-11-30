@@ -585,11 +585,26 @@ class MarketEngine:
         from .panorama import index_book, market_temperature
 
         breadth = self.repo.breadth()
+        # 顶栏那行涨跌家数是全天候可见的，盘中必须读快照而不是收盘截面：
+        # `factor` 表里存的是上一个交易日的 `change_pct`，盘中直接拿它当
+        # 「此刻多少只在涨」，开市后每个数字都是昨天的（11-30 盘中顶栏还写着
+        # 11-27 的 1766 涨，实际 4107 涨）。
+        live = self.repo.market_breadth()
+        live_ts = str(live.get("ts") or "")
+        if live.get("fresh") and live_ts[:10] == dt.date.today().isoformat():
+            breadth = {**breadth,
+                       "up": live["up"], "down": live["down"], "flat": live["flat"],
+                       "limit_up": live["limit_up"], "limit_down": live["limit_down"],
+                       "amount": live["amount"], "total": live["total"]}
+        else:
+            live_ts = ""
         book = index_book(self)
         hs300 = book.quote("000300.SH")
         temp = market_temperature(self)
         return {
             "trade_date": breadth["trade_date"],
+            # 快照时间非空就代表这行是盘中的实时值，前端据此显示「实时 hh:mm」
+            "live_ts": live_ts or None,
             "up": breadth["up"],
             "down": breadth["down"],
             "flat": breadth["flat"],

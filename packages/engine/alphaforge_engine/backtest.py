@@ -110,7 +110,9 @@ TRADING_DAYS = 252
 #     ② 次新股门槛：上市满 60 个交易日才进候选（此前只挡 <25 根 K 线，
 #     25~90 根的次新股带残缺历史与上市首日暴涨进池，是幸存者偏差）。
 #     两者都改变池子与可交易标的，历史回测全部不可比。
-MODEL_VERSION = 15
+#   v16：打板的 `volratio` 退出权重，只留 `filters` 里的 1.2 门槛。
+#     权重项从「放大加减分」变成「不参与」，选票序列随之改变，旧存档不可比。
+MODEL_VERSION = 16
 
 
 # 多取一段做预热：mom60 / dist_high / vol20 在模拟首日就得有值
@@ -135,6 +137,17 @@ FACTORS: dict[str, tuple[str, int]] = {
     "mainflow": ("主力净流入占比", 1),
     "main_net": ("主力净流入", 1),
     "limit_cnt": ("连板数", 1),
+    # 成交额当因子用，是为了表达「中军」：同一个板块里涨停的票，成交额最大
+    # 的那只才是资金真正认可的核心，而不是涨幅恰好挤进前排的小票。
+    # 它此前只当过滤门槛（`amount >= 0.5`），不进打分——于是板块内选谁全靠
+    # `ind_rank_pct` 这种横截面名次，而那个名次对只能买主板的账户是噪声。
+    "amount": ("当日成交额", 1),
+    # 封板结构：打板的龙头在盘面上就是「开盘就封、全天不开板」。这两个性质
+    # 日线推得出来——开盘涨幅决定封板早晚，最低价是否仍在涨停价决定开没开过板。
+    # 用它们代替「连板数 / 成交额」当龙头代理：后者量的是接力高度和资金体量，
+    # 不是「谁先封的」，两者不是一回事。
+    "open_pct": ("开盘涨幅", 1),
+    "seal_hold": ("全天未开板", 1),
     # 埋伏型因子。前六个是「已经涨了多少」，这三个是「蓄势到什么程度」——
     # 只有后者能把买点往前挪。放进 FACTORS 是为了让遗传搜索也能调它们的
     # 权重，否则进化永远只能在追涨的方向上打转。
@@ -183,6 +196,25 @@ DEFAULTS: dict = {
     # 它不是可搜索项（不在 `paper.PARAM_KEYS` / `harness.BOUNDS` 里）——
     # 这是修正一处撮合缺陷，不是又一个待调参数。留这个键是为了 A/B 对照。
     "breakeven_after_tp1": 1,
+    # 移动止盈的第一种口径：止损 = 峰值 − trail_atr × ATR(14)，0 = 关闭。
+    # 用建仓日的 ATR（`pos["atr"]`）而不是每日重算：波动收缩时每日重算会把
+    # 止损一路追上去，把趋势仓提前抖出来。
+    #
+    # 实测：`trail_atr` 对现有四条策略**全都无效**。它们建仓 ATR 平均 5.0%~5.5%，
+    # 2.5 倍就是 12.5% 的回撤容差，比它们自己的峰值浮盈（中位数 5.8%~12.8%）
+    # 还大——规则写着但从不触发（2.5 / 3.0 / 4.0 三档的回测输出与关闭逐字相同）；
+    # 调小到 1.5 才开始触发，四条策略收益全部变差。留着这个键是因为
+    # 低波动标的（ATR 1%~2%）才适用它，打板这类票不适合。
+    "trail_atr": 0.0,
+    # 第二种口径：回吐峰值浮盈的百分之多少就走，0 = 关闭。跟浮盈比例走，
+    # 不跟波动率走，所以在高 ATR 的票上也能触发。
+    #
+    # 只在**收盘价**创新高时抬止损，不用盘中最高价。这一点是实测出来的：
+    # 锚在盘中最高价时，打板收益 20.7% → −1.7%（give=1.0），
+    # 因为 5% ATR 的票经常盘中冲高、收盘回到原地，止损被一次瞬间冲高抬到天上，
+    # 第二天直接跳空穿透，卖在比不设移动止盈更差的位置。
+    # 改锚收盘价后，同一个参数区间（0.2~0.9）四条全部优于关闭，见 `daban` 的声明。
+    "trail_give": 0.0,
     # 择时：0 = 一直满仓；120 = 沪深300 在半年线之上才开新仓。
     #
     # 默认从 0 改成 120 是有实测依据的，不是拍的：5 年样本（2021-09~2026-11，
@@ -754,6 +786,18 @@ def _code_bars(s: dict, pos: dict[str, int], n_cal: int,
         round(main[i] / amt[i] * 100, 4) if amt[i] > 0 else 0.0 for i in range(m)
     ]
     f["main_net"] = [round(main[i] / 1e8, 4) for i in range(m)]
+    # 与 `factor` 表同口径（亿元），选股与回测的 z 值才对得上
+    f["amount"] = [round(amt[i] / 1e8, 4) for i in range(m)]
+    # 封板早晚与封得牢不牢。涨停价用「昨收 ×(1+幅度)」现算，不用收盘价倒推——
+    # 除权日附近倒推会把一字板算成没封住。
+    f["open_pct"] = [
+        round((o[i] / c[i - 1] - 1) * 100, 4) if i and c[i - 1] else 0.0
+        for i in range(m)
+    ]
+    f["seal_hold"] = [
+        1.0 if (i and c[i - 1] and l[i] >= c[i - 1] * (1 + limit * 0.997)) else 0.0
+        for i in range(m)
+    ]
     # 连板数：当日及之前连续涨停的天数。打板策略的唯一硬门槛——
     # 没有它，涨停股不够时策略会退化成「随便买几只普通股」。
     thr = limit * 0.997
@@ -1066,9 +1110,13 @@ def replayable_weights(weights: dict | None) -> tuple[dict[str, float], list[dic
     摘掉之后必须重新归一：原权重 {vol20:0.34, dividend:0.30, roe:0.16, ep:0.12,
     mom60:0.08} 剩 vol20 与 mom60 两项，归一后是 0.81 / 0.19——如果不归一，
     综合分整体缩水到原来的 42%，那 top_n 的绝对阈值就全乱了。
+
+    允许负权重：`_cross_section` 里 z 已经乘过方向，负数就是把该因子反过来用
+    （打板「缩量封板更强」就是 volratio 取负）。归一化按绝对值求和，否则
+    正负相抵会让总分整体缩水。
     """
     raw = {k: float(v) for k, v in (weights or {}).items()
-           if isinstance(v, (int, float)) and float(v) > 0}
+           if isinstance(v, (int, float)) and float(v) != 0}
     kept: dict[str, float] = {}
     dropped: list[dict] = []
     for key, weight in raw.items():
@@ -1082,7 +1130,7 @@ def replayable_weights(weights: dict | None) -> tuple[dict[str, float], list[dic
             "weight": round(weight, 4),
             "reason": NO_HISTORY.get(key, "该字段没有历史序列，无法回放"),
         })
-    total = sum(kept.values())
+    total = sum(abs(v) for v in kept.values())
     if not total:
         return {}, dropped
     return {k: round(v / total, 6) for k, v in kept.items()}, dropped
@@ -1116,7 +1164,7 @@ def run_backtest(engine, spec: dict | None = None, panel: Panel | None = None,
                 "sent_min_top", "sent_min_up", "sent_max_down", "sent_cool_off",
                 "sent_flow_gate",
                 "market_ma", "stop_atr", "tp1_atr", "tp2_atr", "time_stop",
-                "max_weight"):
+                "max_weight", "trail_atr", "trail_give"):
         value = spec.get(key)
         if value is not None:
             cfg[key] = value
@@ -1173,7 +1221,7 @@ def run_backtest(engine, spec: dict | None = None, panel: Panel | None = None,
              "reason": flow_note}
             for k in ("mainflow", "main_net") if k in weights
         ])
-        total = sum(weights.values())
+        total = sum(abs(v) for v in weights.values())
         weights = {k: round(v / total, 6) for k, v in weights.items()} if total else {}
 
     notes: list[str] = []
@@ -1407,7 +1455,16 @@ def run_backtest(engine, spec: dict | None = None, panel: Panel | None = None,
             bars = panel.bars[ci]
             o, hi, lo, close = bars["o"][p], bars["h"][p], bars["l"][p], bars["c"][p]
             pos["last"] = close
-            pos["peak"] = max(pos["peak"], hi)
+            # 移动止盈的触发价用**昨日收盘时**的峰值算：先拿当天峰值抬高止损、
+            # 再拿它判断当天最低价，等于允许「先跌后涨」的一天按「先涨后跌」的
+            # 价位离场，回测会系统性高估移动止盈的效果。
+            #
+            # 峰值取收盘价而不是盘中最高价。这不是口味问题：这四条策略的票
+            # 建仓 ATR 约 5%，盘中冲高、收盘回到原地是常态，锚最高价会把止损
+            # 抬到当天跳空也够不到的位置，只能按次日开盘价成交——打板实测
+            # 从 20.7% 掉到 −1.7%（见 `DEFAULTS["trail_give"]` 的注释）。
+            trail_from = pos["peak"]
+            pos["peak"] = max(pos["peak"], close)
 
             # T+1：今天开盘才建的仓，今天不能卖——这是 A 股的交收规则，不是
             # 风控偏好。少了这一条，回测里「早上买进、下午打穿止损离场」是
@@ -1417,11 +1474,28 @@ def run_backtest(engine, spec: dict | None = None, panel: Panel | None = None,
             if pos.get("d0") == d:
                 continue
 
+            # 移动止盈：只在**已有浮盈**时生效。不加这道门槛，trail_atr 小于
+            # stop_atr 就等于在建仓当天把初始止损悄悄收紧，A/B 出来的「改善」
+            # 其实是在调 stop_atr，跟移动止盈没有关系（stop_atr 顶到上界那次
+            # 也是同一个坑）。
+            lifted = trail_price(pos["cost"], trail_from, pos["atr"], pos["stop"],
+                                 cfg.get("trail_atr") or 0.0,
+                                 cfg.get("trail_give") or 0.0)
+            if lifted > 0:
+                pos["stop"] = lifted
+                pos["trailed"] = True
+
             if lo <= pos["stop"] and _can_sell(bars, p, panel.limit[ci]):
                 fill = min(pos["stop"], o) if o < pos["stop"] else pos["stop"]
-                # TP1 之后止损已经上移到成本价，这笔记成「保本止损」而不是「止损」：
-                # 两者的盈亏含义完全不同，混在一起看会误判胜率与盈亏比。
-                reason = "保本止损" if pos["tp1_done"] and pos["stop"] >= pos["cost"] else "止损"
+                # 三类离场的盈亏含义完全不同，混在一起会误判胜率与盈亏比：
+                # 「移动止盈」是赚着走的，即使 trail 抬得不够高、最终只卖在
+                # 成本附近，也要和「跌到止损位认亏」分开统计。
+                if pos.get("trailed") and fill > pos["cost"]:
+                    reason = "移动止盈"
+                elif pos["tp1_done"] and pos["stop"] >= pos["cost"]:
+                    reason = "保本止损"
+                else:
+                    reason = "止损"
                 cash, rec = _sell(panel, ci, pos, d, fill, prof, cash, reason, seq)
                 seq += 1
                 turnover_amount += rec["amount"]
@@ -1542,6 +1616,33 @@ def run_backtest(engine, spec: dict | None = None, panel: Panel | None = None,
 
 
 # --------------------------------------------------------------- 回测零件
+def trail_price(cost: float, peak: float, atr: float, stop: float,
+                trail_atr: float, trail_give: float) -> float:
+    """移动止盈应把止损抬到哪个价。返回 0 = 不抬，保持原止损。
+
+    两种口径可以同时开，取较高者：
+    - `trail_atr`：从峰值回撤若干倍 ATR，跟个股波动率走；
+    - `trail_give`：回吐峰值浮盈的百分之多少，跟浮盈大小走。
+
+    `peak` 传进来的是**收盘价**的最高值（见调用点的注释），不是盘中最高价。
+
+    只在**已有浮盈**时抬（`peak > cost`）。不加这道门槛，移动止盈就会在
+    建仓当天把初始止损悄悄收紧，A/B 出来的「改善」其实是 stop_atr 变小，
+    与移动止盈无关。
+
+    回测与模拟盘共用这一个函数：两处各写一份的话，一边改了另一边忘改，
+    同一笔持仓在两个页面上会有两个止损价。
+    """
+    if peak <= cost:
+        return 0.0
+    best = 0.0
+    if trail_atr > 0 and atr > 0:
+        best = peak - trail_atr * atr
+    if trail_give > 0:
+        best = max(best, cost * (1 + (peak / cost - 1) * (1 - trail_give)))
+    return best if best > stop else 0.0
+
+
 def _slipped(price: float, side: str, prof: dict) -> float:
     bps = float(prof.get("slippage_bps") or 0.0) / 10000.0
     return price * (1 + bps) if side == "BUY" else price * (1 - bps)

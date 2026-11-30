@@ -903,6 +903,44 @@ class Syncer:
         return written
 
     # ------------------------------------------------------------------ 指数
+    def refresh_index_quote(self) -> int:
+        """盘中刷新指数实时价。
+
+        `index_quote` 只有收盘任务会写，但情绪判定读的就是它：盘中不刷，
+        盘面分析拿的是上一个交易日的涨幅，方向会判反（11-30 盘中读到
+        11-27 收盘的 +4.17%，当天实际 -0.43%）。
+        """
+        live = tx.realtime([d["code"] for d in INDEX_DEFS])
+        if not live:
+            return 0
+        now = dt.datetime.now().isoformat(timespec="seconds")
+        conn = self.repo.conn
+        conn.execute("BEGIN")
+        self._upsert_index_quote(conn, live, now)
+        conn.execute("COMMIT")
+        return len(live)
+
+    @staticmethod
+    def _upsert_index_quote(conn, live: dict[str, dict], now: str) -> None:
+        for d in INDEX_DEFS:
+            q = live.get(d["code"])
+            if not q:
+                continue
+            conn.execute(
+                "INSERT INTO index_quote(code, name, price, prev_close, change, "
+                "change_pct, open, high, low, volume, amount, ts) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(code) DO UPDATE SET name=excluded.name, price=excluded.price, "
+                "prev_close=excluded.prev_close, change=excluded.change, "
+                "change_pct=excluded.change_pct, open=excluded.open, high=excluded.high, "
+                "low=excluded.low, volume=excluded.volume, amount=excluded.amount, "
+                "ts=excluded.ts",
+                (d["code"], d["name"], q.get("price", 0), q.get("prev_close", 0),
+                 q.get("change", 0), q.get("change_pct", 0), q.get("open", 0),
+                 q.get("high", 0), q.get("low", 0), q.get("volume", 0),
+                 q.get("amount", 0), q.get("ts") or now),
+            )
+
     def step_index(self, run_id: int = 0) -> int:
         conn = self.repo.conn
         codes = [d["code"] for d in INDEX_DEFS]
@@ -930,20 +968,7 @@ class Syncer:
                 written += len(bars)
             q = live.get(code)
             if q:
-                conn.execute(
-                    "INSERT INTO index_quote(code, name, price, prev_close, change, "
-                    "change_pct, open, high, low, volume, amount, ts) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
-                    "ON CONFLICT(code) DO UPDATE SET name=excluded.name, price=excluded.price, "
-                    "prev_close=excluded.prev_close, change=excluded.change, "
-                    "change_pct=excluded.change_pct, open=excluded.open, high=excluded.high, "
-                    "low=excluded.low, volume=excluded.volume, amount=excluded.amount, "
-                    "ts=excluded.ts",
-                    (code, d["name"], q.get("price", 0), q.get("prev_close", 0),
-                     q.get("change", 0), q.get("change_pct", 0), q.get("open", 0),
-                     q.get("high", 0), q.get("low", 0), q.get("volume", 0),
-                     q.get("amount", 0), q.get("ts") or now),
-                )
+                self._upsert_index_quote(conn, {code: q}, now)
             conn.execute("COMMIT")
 
             source = INDEX_MEMBERS_FROM.get(code)

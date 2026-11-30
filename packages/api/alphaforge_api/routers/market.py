@@ -179,6 +179,25 @@ def sector_flow(request: Request, limit: int = Query(12, ge=1, le=30)):
     return ok(market().sector_flow()[:limit])
 
 
+@router.get("/sector-stocks")
+def sector_stocks(request: Request,
+                  kind: str = Query("industry", pattern="^(industry|concept)$"),
+                  key: str = Query(..., description="行业用板块名，概念用 gn_xxx 代码"),
+                  limit: int = Query(40, ge=5, le=200)):
+    """板块成分股的当日行情，按涨幅降序。热点页点左侧榜单时用它填右栏。"""
+    return ok(market().repo.sector_stocks(kind, key, limit))
+
+
+@router.get("/hotlines")
+def hotlines(request: Request, limit: int = Query(10, ge=3, le=20)):
+    """今日炒作主线：原因板块、板块催化、板块内 3 只龙头。
+
+    与 `/hotspot` 分开是为了首屏：这里只回上游取一次（约 1 秒），
+    板块强度榜要重算全市场日线（首次约 3 秒）。前端先渲染主线。
+    """
+    return ok(hotspot_engine.lines(market(), limit=limit))
+
+
 @router.get("/hotspot")
 def hotspot(request: Request,
             window: int = Query(5, description="涨幅窗口：1/3/5/10/20 日"),
