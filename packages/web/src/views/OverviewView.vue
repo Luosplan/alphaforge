@@ -1,16 +1,22 @@
 <script setup lang="ts">
 /**
- * 总览：市场温度 + 关键指数（境内 / 全球）+ 今日计划。
+ * 总览：关键指数 + 明日买/卖操作 + 市场温度。
  *
  * 账户净值、盈亏与净值曲线不在这里——它们只和「我的钱」有关，已经完整地
- * 待在持仓页。总览回答的是「今天市场什么状态、我今天该做什么」，两类问题
- * 混在一屏里，任何一类都读不痛快。
+ * 待在持仓页。总览回答的是「市场什么状态、次日开盘买什么/卖什么」。
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ArrowRight } from '@element-plus/icons-vue'
 import { api } from '@/api'
-import type { GlobalIndex, GlobalIndexBook, IndexQuote, OverviewData, PlanCard } from '@/types'
+import type {
+  GlobalIndex,
+  GlobalIndexBook,
+  IndexQuote,
+  OverviewData,
+  PendingOrder,
+  PlanCard,
+} from '@/types'
 import { fmtAmount, fmtNum, fmtPct, toneOf } from '@/utils/format'
 import { useLiveQuotes } from '@/composables/useLiveQuotes'
 import { useAppStore } from '@/stores/app'
@@ -103,7 +109,15 @@ onMounted(async () => {
     const [overview, indices] = await Promise.all([api.overview(), api.indices()])
     data.value = overview
     snapshot.value = indices
-    liveCodes.value = (overview.plans ?? []).slice(0, 4).map((p) => p.code)
+    const ops = [
+      ...(overview.tomorrow?.buys ?? []),
+      ...(overview.tomorrow?.sells ?? []),
+    ]
+    const codes = [
+      ...ops.map((o) => o.code),
+      ...(overview.plans ?? []).map((p) => p.code),
+    ]
+    liveCodes.value = [...new Set(codes)].slice(0, 12)
   } finally {
     loading.value = false
   }
@@ -121,6 +135,9 @@ const breadth = computed(() => {
 })
 
 const topPlans = computed(() => (data.value?.plans ?? []).slice(0, 4))
+const buys = computed(() => data.value?.tomorrow?.buys ?? [])
+const sells = computed(() => data.value?.tomorrow?.sells ?? [])
+const opsCount = computed(() => buys.value.length + sells.value.length)
 
 const liveTag = computed(() =>
   live.isLive.value ? `实时 ${(live.asOf.value || '').slice(11, 16)}` : '',
@@ -131,6 +148,14 @@ function openPlan(plan: PlanCard) {
   const query: Record<string, string> = { tab: 'plans' }
   if (plan.strategy_id) query.strategy = plan.strategy_id
   router.push({ name: 'lab', query })
+}
+
+function openOrder(order: PendingOrder) {
+  router.push({ name: 'market', query: { code: order.code } })
+}
+
+function sharesText(order: PendingOrder): string {
+  return order.shares > 0 ? `${order.shares} 股` : '按计划仓位'
 }
 
 /** 全球指数不在这套成分表里，只有 A 股 7 大指数能下钻 */
@@ -285,19 +310,86 @@ function openIndex(code: string) {
         </div>
       </section>
 
-      <!-- 今日计划 + 市场温度 -->
-      <div class="dash section-gap">
-        <section class="panel">
-          <div class="panel-head">
-            <div class="panel-title">
-              今日交易计划
-              <span class="panel-sub">{{ data.plan_stats.pending }} 待成交 / {{ data.plan_stats.triggered }} 已进区间</span>
-            </div>
-            <el-button text size="small" @click="router.push({ name: 'lab', query: { tab: 'plans' } })">
-              全部 <el-icon><ArrowRight /></el-icon>
-            </el-button>
+      <!-- 明日操作：买/卖委托清单（与持仓页 pending 同源） -->
+      <section class="panel section-gap">
+        <div class="panel-head">
+          <div class="panel-title">
+            明日操作
+            <span class="panel-sub">
+              基于 {{ data.trade_date }} 收盘 ·
+              买入 {{ buys.length }} · 卖出 {{ sells.length }}
+            </span>
           </div>
-          <div class="panel-body">
+          <el-button text size="small" @click="router.push({ name: 'lab', query: { tab: 'plans' } })">
+            计划卡 <el-icon><ArrowRight /></el-icon>
+          </el-button>
+        </div>
+        <div class="panel-body">
+          <div v-if="opsCount" class="ops-grid">
+            <div class="ops-col">
+              <div class="ops-head buy">
+                <span class="ops-label">买入</span>
+                <span class="ops-n num">{{ buys.length }}</span>
+              </div>
+              <button
+                v-for="(o, i) in buys"
+                :key="`b-${o.strategy}-${o.code}-${i}`"
+                type="button"
+                class="ops-row"
+                @click="openOrder(o)"
+              >
+                <div class="ops-ident">
+                  <span class="ops-name">{{ o.name }}</span>
+                  <span class="ops-code num">{{ o.code }}</span>
+                </div>
+                <div class="ops-meta">
+                  <span class="chip brand">{{ o.kind_label }}</span>
+                  <span class="num">{{ sharesText(o) }}</span>
+                </div>
+                <div class="ops-foot">
+                  <span class="ops-strat">{{ o.strategy }}</span>
+                  <span v-if="o.reason" class="ops-reason ellipsis" :title="o.reason">{{ o.reason }}</span>
+                </div>
+              </button>
+              <div v-if="!buys.length" class="ops-empty">明日无买入委托</div>
+            </div>
+            <div class="ops-col">
+              <div class="ops-head sell">
+                <span class="ops-label">卖出</span>
+                <span class="ops-n num">{{ sells.length }}</span>
+              </div>
+              <button
+                v-for="(o, i) in sells"
+                :key="`s-${o.strategy}-${o.code}-${i}`"
+                type="button"
+                class="ops-row"
+                @click="openOrder(o)"
+              >
+                <div class="ops-ident">
+                  <span class="ops-name">{{ o.name }}</span>
+                  <span class="ops-code num">{{ o.code }}</span>
+                </div>
+                <div class="ops-meta">
+                  <span class="chip warn">{{ o.kind_label }}</span>
+                  <span class="num">{{ sharesText(o) }}</span>
+                </div>
+                <div class="ops-foot">
+                  <span class="ops-strat">{{ o.strategy }}</span>
+                  <span v-if="o.reason" class="ops-reason ellipsis" :title="o.reason">{{ o.reason }}</span>
+                </div>
+              </button>
+              <div v-if="!sells.length" class="ops-empty">明日无卖出委托</div>
+            </div>
+          </div>
+          <div v-else class="ops-blank">
+            暂无次日开盘委托。策略页推进模拟盘后，挂出会出现在这里。
+          </div>
+
+          <div v-if="topPlans.length" class="plan-preview">
+            <div class="plan-preview-head">
+              <span class="plan-preview-title">计划卡摘录</span>
+              <span class="muted">{{ data.plan_stats.pending }} 待成交 / {{ data.plan_stats.triggered }} 已进区间</span>
+            </div>
             <div class="plan-grid">
               <PlanCardItem
                 v-for="p in topPlans"
@@ -309,15 +401,17 @@ function openIndex(code: string) {
               />
             </div>
           </div>
-        </section>
+        </div>
+      </section>
 
+      <!-- 市场温度 + 持仓速览 -->
+      <div class="dash section-gap">
         <section class="panel">
           <div class="panel-head">
             <div class="panel-title">市场温度</div>
             <span class="panel-sub num">{{ data.trade_date }}</span>
           </div>
           <div class="panel-body market-body">
-            <!-- 温度是这一屏的主数字：先给 0–100 的刻度，再拆成涨跌家数等明细 -->
             <div class="temp-block">
               <MarketGauge
                 :score="data.market.temperature.score"
@@ -368,10 +462,7 @@ function openIndex(code: string) {
             </div>
           </div>
         </section>
-      </div>
 
-      <!-- 持仓速览 + 风控提示 -->
-      <div class="dash section-gap">
         <section class="panel">
           <div class="panel-head">
             <div class="panel-title">持仓速览</div>
@@ -402,25 +493,26 @@ function openIndex(code: string) {
               <span class="num hv" :class="toneOf(h.pnl)">{{ fmtPct(h.pnl_pct) }}</span>
               <span class="num hv hide-mobile hp">{{ h.weight.toFixed(1) }}%</span>
             </div>
-          </div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-head">
-            <div class="panel-title">风控提示</div>
-            <span class="chip warn">事前校验</span>
-          </div>
-          <div class="panel-body alert-list">
-            <div v-for="(a, i) in data.alerts" :key="i" class="alert" :class="a.level.toLowerCase()">
-              <span class="alert-dot" />
-              <div class="alert-text">
-                <div class="alert-title">{{ a.title }}</div>
-                <div class="alert-detail">{{ a.detail }}</div>
-              </div>
-            </div>
+            <div v-if="!data.holdings.length" class="ops-empty">暂无持仓</div>
           </div>
         </section>
       </div>
+
+      <section class="panel section-gap">
+        <div class="panel-head">
+          <div class="panel-title">风控提示</div>
+          <span class="chip warn">事前校验</span>
+        </div>
+        <div class="panel-body alert-list">
+          <div v-for="(a, i) in data.alerts" :key="i" class="alert" :class="a.level.toLowerCase()">
+            <span class="alert-dot" />
+            <div class="alert-text">
+              <div class="alert-title">{{ a.title }}</div>
+              <div class="alert-detail">{{ a.detail }}</div>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <IndexDrawer
         v-model="indexCode"
@@ -871,6 +963,139 @@ function openIndex(code: string) {
   font-weight: 600;
 }
 
+.ops-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.ops-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ops-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--af-border);
+}
+
+.ops-label {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.ops-head.buy .ops-label {
+  color: var(--af-up);
+}
+
+.ops-head.sell .ops-label {
+  color: var(--af-down);
+}
+
+.ops-n {
+  font-size: 12px;
+  color: var(--af-ink-3);
+}
+
+.ops-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 11px;
+  border: 1px solid var(--af-border);
+  border-radius: 8px;
+  background: var(--af-surface);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.ops-row:hover {
+  background: var(--af-surface-2);
+  border-color: var(--af-border-strong);
+}
+
+.ops-ident {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ops-name {
+  font-size: 13.5px;
+  font-weight: 650;
+}
+
+.ops-code {
+  font-size: 11px;
+  color: var(--af-ink-3);
+}
+
+.ops-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.ops-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--af-ink-3);
+}
+
+.ops-strat {
+  flex: 0 0 auto;
+}
+
+.ops-reason {
+  min-width: 0;
+}
+
+.ops-empty,
+.ops-blank {
+  padding: 18px 8px;
+  font-size: 12.5px;
+  color: var(--af-ink-3);
+  text-align: center;
+}
+
+.ops-blank {
+  border: 1px dashed var(--af-border);
+  border-radius: 8px;
+  background: var(--af-surface-2);
+}
+
+.plan-preview {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--af-border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plan-preview-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.plan-preview-title {
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
 .plan-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1021,6 +1246,7 @@ function openIndex(code: string) {
     grid-template-columns: minmax(0, 1fr) 66px 56px 62px;
     gap: 6px;
   }
+  .ops-grid,
   .plan-grid {
     grid-template-columns: minmax(0, 1fr);
   }

@@ -53,9 +53,14 @@ def overview(request: Request, days: int = 90):
 
     plans = _lab_plans()
     # 待成交 = 真挂了单；已进区间 = 现价落在建仓区（与策略页口径一致）
-    pending = [p for p in plans if p.get("order_tone") == "brand"]
+    pending_plans = [p for p in plans if p.get("order_tone") == "brand"]
     triggered = [p for p in plans if p.get("live_status") == "已进入建仓区"]
     as_of = engine.trade_date.isoformat() if engine.trade_date else None
+
+    # 与持仓页 pending 同源：真正挂出、等次日开盘撮合的买/卖委托
+    orders = pf.get("pending") or []
+    buys = [o for o in orders if o.get("kind") in ("ENTRY", "ADD")]
+    sells = [o for o in orders if o.get("kind") == "TRIM"]
 
     flow = engine.sector_flow()
 
@@ -77,8 +82,8 @@ def overview(request: Request, days: int = 90):
             })
     alerts.append({
         "level": "INFO",
-        "title": "待成交计划卡",
-        "detail": f"{len(pending)} 张待成交 / {len(triggered)} 张已进入区间",
+        "title": "明日操作",
+        "detail": f"买入 {len(buys)} · 卖出 {len(sells)} · 计划卡待成交 {len(pending_plans)}",
     })
 
     ranked = sorted(plans, key=lambda p: float(p.get("confidence") or 0), reverse=True)
@@ -95,6 +100,11 @@ def overview(request: Request, days: int = 90):
             {"date": b["date"], "value": round(b["value"] / bench_base * 100, 2)}
             for b in bench
         ],
+        "tomorrow": {
+            "as_of": as_of,
+            "buys": buys,
+            "sells": sells,
+        },
         "plans": ranked[:4],
         "plan_source": {
             "strategy_id": "lab",
@@ -108,9 +118,11 @@ def overview(request: Request, days: int = 90):
         },
         "plan_stats": {
             "total": len(plans),
-            "pending": len(pending),
+            "pending": len(pending_plans),
             "triggered": len(triggered),
             "dismissed": 0,
+            "buy_count": len(buys),
+            "sell_count": len(sells),
         },
         "sector_flow_top": flow[:4],
         "sector_flow_bottom": flow[-2:],

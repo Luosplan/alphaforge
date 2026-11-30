@@ -695,9 +695,22 @@ export interface OverviewData {
   performance: Performance
   equity: Array<{ date: string; nav: number }>
   benchmark: Array<{ date: string; value: number }>
+  /** 次日开盘要执行的买/卖委托，与持仓页 pending 同源 */
+  tomorrow?: {
+    as_of: string | null
+    buys: PendingOrder[]
+    sells: PendingOrder[]
+  }
   plans: PlanCard[]
   plan_source?: PlanSource
-  plan_stats: { total: number; pending: number; triggered: number; dismissed?: number }
+  plan_stats: {
+    total: number
+    pending: number
+    triggered: number
+    dismissed?: number
+    buy_count?: number
+    sell_count?: number
+  }
   sector_flow_top: SectorFlow[]
   sector_flow_bottom: SectorFlow[]
   industry_alloc: Array<{ name: string; value: number; weight: number }>
