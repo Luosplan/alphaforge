@@ -2,13 +2,14 @@
 
 数据来自东财 datacenter，落在 `lhb` / `lhb_seat`。本模块只做聚合：
 - 板块汇总按 `symbol.industry`，每只票只取 |净额| 最大的那条上榜原因
-- 席位类型按名称启发式：机构专用 / 股通专用 / 其余营业部
+- 席位类型按名称启发式：机构专用 / 股通专用 / 游资名录 / 其余营业部
 """
 
 from __future__ import annotations
 
 import datetime as dt
 
+from alphaforge_data import lhb_traders
 from alphaforge_data.sources import eastmoney as em
 
 from .market import MarketEngine
@@ -85,7 +86,36 @@ def _merge_seats(seats: list[dict]) -> list[dict]:
             cur["buy_amt"] += s["buy_amt"]
             cur["sell_amt"] += s["sell_amt"]
             cur["net_amt"] += s["net_amt"]
-    return list(bag.values())
+    return [lhb_traders.enrich_seat(s) for s in bag.values()]
+
+
+def _seat_payload(s: dict) -> dict:
+    return {
+        "seat_name": s["seat_name"],
+        "seat_type": s["seat_type"],
+        "trader": s.get("trader"),
+        "buy_amt": _yi(s["buy_amt"]),
+        "sell_amt": _yi(s["sell_amt"]),
+        "net_amt": _yi(s["net_amt"]),
+        "reason": s["reason"],
+    }
+
+
+def _traders_by_code(seats: list[dict]) -> dict[str, list[str]]:
+    """每只票当日出现过的知名游资（买/卖都算，去重保序）。"""
+    bag: dict[str, list[str]] = {}
+    seen: dict[str, set[str]] = {}
+    for raw in seats:
+        trader = lhb_traders.resolve(raw.get("seat_name") or "")
+        code = raw.get("code")
+        if not trader or not code:
+            continue
+        hit = seen.setdefault(code, set())
+        if trader in hit:
+            continue
+        hit.add(trader)
+        bag.setdefault(code, []).append(trader)
+    return bag
 
 
 def build(engine: MarketEngine, date: str | None = None) -> dict:
@@ -99,10 +129,12 @@ def build(engine: MarketEngine, date: str | None = None) -> dict:
     raw = engine.repo.lhb_stocks(day)
     seats = engine.repo.lhb_seats(day)
     umap = engine.repo.symbol_map()
+    traders_map = _traders_by_code(seats)
 
-    # 席位净额按类型汇总（全市场）
-    type_net = {"机构": 0.0, "北向": 0.0, "营业部": 0.0}
-    for s in seats:
+    # 席位净额按类型汇总（命中名录的营业部计入游资）
+    type_net = {"机构": 0.0, "北向": 0.0, "营业部": 0.0, "游资": 0.0}
+    for raw_seat in seats:
+        s = lhb_traders.enrich_seat(raw_seat)
         type_net[s["seat_type"]] = type_net.get(s["seat_type"], 0.0) + s["net_amt"]
 
     uniques = _unique_stocks(raw)
@@ -152,6 +184,7 @@ def build(engine: MarketEngine, date: str | None = None) -> dict:
             "net_ratio": r["net_ratio"],
             "deal_ratio": r["deal_ratio"],
             "turnover": r["turnover"],
+            "traders": traders_map.get(r["code"]) or [],
         })
 
     return {
@@ -166,6 +199,7 @@ def build(engine: MarketEngine, date: str | None = None) -> dict:
             "net_total": _yi(buy_side + sell_side),
             "inst_net": _yi(type_net.get("机构", 0.0)),
             "north_net": _yi(type_net.get("北向", 0.0)),
+            "hot_net": _yi(type_net.get("游资", 0.0)),
             "dept_net": _yi(type_net.get("营业部", 0.0)),
         },
         "sectors": sectors,
@@ -199,26 +233,6 @@ def stock_detail(engine: MarketEngine, code: str, date: str | None = None) -> di
             }
             for r in listings
         ],
-        "buy": [
-            {
-                "seat_name": s["seat_name"],
-                "seat_type": s["seat_type"],
-                "buy_amt": _yi(s["buy_amt"]),
-                "sell_amt": _yi(s["sell_amt"]),
-                "net_amt": _yi(s["net_amt"]),
-                "reason": s["reason"],
-            }
-            for s in buy[:10]
-        ],
-        "sell": [
-            {
-                "seat_name": s["seat_name"],
-                "seat_type": s["seat_type"],
-                "buy_amt": _yi(s["buy_amt"]),
-                "sell_amt": _yi(s["sell_amt"]),
-                "net_amt": _yi(s["net_amt"]),
-                "reason": s["reason"],
-            }
-            for s in sell[:10]
-        ],
+        "buy": [_seat_payload(s) for s in buy[:10]],
+        "sell": [_seat_payload(s) for s in sell[:10]],
     }

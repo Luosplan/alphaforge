@@ -85,5 +85,13 @@ function go(to: string) {
   flex: 1;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
+}
+
+/* 嵌套 router-view 出来的子页要吃满剩余高度，列表才能在面板内滚 */
+.body > * {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
 }
 </style>

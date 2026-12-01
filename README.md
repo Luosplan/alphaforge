@@ -175,7 +175,7 @@ core  ←  data  ←  engine  ←  api  →  web
 | M08 绩效分析 | `core/metrics.py` + `PortfolioView` | ✅ P1 完成 | 年化、波动、回撤、夏普、索提诺、卡玛、回撤持续天数 |
 | M09 净值曲线 | `portfolio.equity_curve` | ✅ P1 完成 | 按建仓日回放，与「市值 − 成本」口径对齐；归一化对比沪深 300 |
 | M10 板块资金 | `market.sector_flow` / `stock_flow` | ✅ P1 完成 | 近似口径（超大单 + 大单），日 / 5 / 10 / 20 日 |
-| M07 龙虎榜 | `lhb` / `GET /market/lhb` | ✅ P1 完成 | 上榜个股、行业流向、机构/北向/营业部席位 |
+| M07 龙虎榜 | `lhb` / `GET /market/lhb` | ✅ P1 完成 | 上榜个股、行业流向、机构/北向/游资/营业部席位，可标记知名机柜 |
 | M08 每日涨停 | `zt_board` / `GET /market/limit-up` | ✅ P1 完成 | 按连板数分层（首板 / N 连板），东财涨停池，本地因子表兜底 |
 | M11 全局搜索 | `market.search` + `GlobalSearch.vue` | ✅ P1 完成 | 代码 / 名称 / 拼音首字母 / 全拼 / 行业，相关度排序，⌘K 唤起 |
 | M12 消息与告警 | `OverviewView` 风控提示区 | 🟡 P2 简化 | 仅页面内提示，无推送通道 |
@@ -543,8 +543,9 @@ node scripts/shots.cjs "/overview,/market" 1440x1000 tag   # 分区截图
 | GET | `/market/sector-flow` | 板块资金 |
 | GET | `/market/stock-flow?code=` | 个股资金 |
 | GET | `/market/limit-up?date=` | 每日涨停榜：按连板数分层（首板 / N 连板） |
-| GET | `/market/lhb?date=` | 龙虎榜：净流向 / 板块 / 上榜个股 |
+| GET | `/market/lhb?date=` | 龙虎榜：净流向 / 板块 / 上榜个股（含游资机柜标签） |
 | GET | `/market/lhb/stock?code=&date=` | 单票买卖席位 |
+| GET / POST | `/market/lhb/traders` | 游资名录查询 / 给席位打机柜标记 |
 | GET | `/market/symbols` | 标的池 |
 | GET | `/watchlist` | 自选分组与成分 |
 | POST | `/watchlist/items` | 加入自选 |

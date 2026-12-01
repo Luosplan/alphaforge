@@ -1436,6 +1436,7 @@ export interface LhbSummary {
   net_total: number
   inst_net: number
   north_net: number
+  hot_net: number
   dept_net: number
 }
 
@@ -1467,6 +1468,7 @@ export interface LhbStock {
   net_ratio: number | null
   deal_ratio: number | null
   turnover: number | null
+  traders: string[]
 }
 
 export interface LhbData {
@@ -1481,6 +1483,7 @@ export interface LhbData {
 export interface LhbSeat {
   seat_name: string
   seat_type: string
+  trader: string | null
   buy_amt: number
   sell_amt: number
   net_amt: number

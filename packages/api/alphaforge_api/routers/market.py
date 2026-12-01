@@ -250,6 +250,25 @@ def lhb_stock(
     return ok(lhb_engine.stock_detail(market(), code, date=date))
 
 
+@router.get("/lhb/traders")
+def lhb_traders_roster():
+    """知名游资 / 机柜名录（内置 + 用户标记）。"""
+    from alphaforge_data import lhb_traders
+    return ok(lhb_traders.list_roster())
+
+
+@router.post("/lhb/traders")
+async def lhb_traders_mark(request: Request):
+    """给营业部席位打游资标签；trader 空串则去掉该席位的自定义标记。"""
+    from alphaforge_data import lhb_traders
+    body = await request.json()
+    seat_name = str((body or {}).get("seat_name") or "").strip()
+    trader = str((body or {}).get("trader") or "").strip()
+    if not seat_name:
+        raise HTTPException(status_code=400, detail="seat_name 不能为空")
+    return ok(lhb_traders.mark(seat_name, trader))
+
+
 @router.get("/stock/{code}/profile")
 def stock_profile(
     request: Request,

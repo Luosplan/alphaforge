@@ -106,6 +106,14 @@ export const api = {
   /** 单票龙虎榜买卖席位 */
   lhbStock: (code: string, date?: string) =>
     http.get<LhbStockDetail>('/market/lhb/stock', { params: date ? { code, date } : { code } }),
+  /** 游资 / 机柜名录 */
+  lhbTraders: () =>
+    http.get<{ traders: string[]; builtin: Array<{ match: string; trader: string }>; custom: Array<{ match: string; trader: string }> }>(
+      '/market/lhb/traders',
+    ),
+  /** 给席位打游资标签；trader 空串取消自定义标记 */
+  lhbMarkTrader: (seat_name: string, trader: string) =>
+    http.post<{ seat_name: string; trader: string | null }>('/market/lhb/traders', { seat_name, trader }),
   indices: () => http.get<IndexQuote[]>('/market/indices'),
   globalIndices: () => http.get<GlobalIndexBook>('/market/global-indices'),
   indexDetail: (code: string, days = 120) =>
