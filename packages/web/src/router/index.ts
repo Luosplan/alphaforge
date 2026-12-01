@@ -9,6 +9,7 @@ const routes = [
     meta: { title: '市场' },
     children: [
       { path: '', name: 'market', component: () => import('@/views/MarketView.vue'), meta: { title: '市场' } },
+      { path: 'limit-up', name: 'limitUp', component: () => import('@/views/LimitUpView.vue'), meta: { title: '涨停' } },
       { path: 'hotspot', name: 'hotspot', component: () => import('@/views/HotspotView.vue'), meta: { title: '热点' } },
       { path: 'lhb', name: 'lhb', component: () => import('@/views/LhbView.vue'), meta: { title: '龙虎榜' } },
     ],

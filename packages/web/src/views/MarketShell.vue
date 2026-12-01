@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 市场壳：个股 / 热点 / 龙虎榜共用一个入口，避免侧栏三套重复菜单。
+ * 市场壳：个股 / 涨停 / 热点 / 龙虎榜共用一个入口，避免侧栏重复菜单。
  */
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -10,6 +10,7 @@ const route = useRoute()
 const router = useRouter()
 
 const active = computed(() => {
+  if (route.name === 'limitUp') return 'limitUp'
   if (route.name === 'hotspot') return 'hotspot'
   if (route.name === 'lhb') return 'lhb'
   return 'market'

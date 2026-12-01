@@ -19,7 +19,8 @@ const tone = computed(() => {
 /** 每个页面一句副标题；数据时刻改由下方工作条承担，顶栏不再重复报时 */
 const PAGE_SUB: Record<string, string> = {
   overview: '明日操作与市场温度',
-  market: '个股 · 热点 · 龙虎榜',
+  market: '个股 · 涨停 · 热点 · 龙虎榜',
+  limitUp: '按连板数分层的每日涨停',
   hotspot: '板块与炒作主线',
   lhb: '资金流向与席位',
   screener: '多因子研究（不记账）',
@@ -30,7 +31,15 @@ const PAGE_SUB: Record<string, string> = {
   watch: '盘中盯盘状态',
   journal: '收盘复盘日记',
 }
-const pageLabel = computed(() => NAV_ITEMS.find((i) => i.name === route.name)?.label ?? '总览')
+const PAGE_LABEL: Record<string, string> = {
+  hotspot: '市场',
+  lhb: '市场',
+  limitUp: '市场',
+  trades: '持仓',
+}
+const pageLabel = computed(
+  () => PAGE_LABEL[route.name as string] ?? NAV_ITEMS.find((i) => i.name === route.name)?.label ?? '总览',
+)
 const pageSub = computed(() => PAGE_SUB[route.name as string] ?? '')
 
 const accountInitial = computed(() => store.accountName.slice(0, 1))

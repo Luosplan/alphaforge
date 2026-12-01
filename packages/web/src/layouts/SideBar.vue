@@ -11,7 +11,8 @@ const store = useAppStore()
 const collapsed = computed(() => store.navCollapsed)
 const activeName = computed(() => {
   const n = route.name as string
-  if (n === 'hotspot' || n === 'lhb') return 'market'
+  if (n === 'hotspot' || n === 'lhb' || n === 'limitUp') return 'market'
+  if (n === 'trades') return 'portfolio'
   return n
 })
 

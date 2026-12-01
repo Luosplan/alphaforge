@@ -7,7 +7,7 @@ import AppIcon from '@/components/AppIcon.vue'
 const route = useRoute()
 const activeName = computed(() => {
   const n = route.name as string
-  if (n === 'hotspot' || n === 'lhb') return 'market'
+  if (n === 'hotspot' || n === 'lhb' || n === 'limitUp') return 'market'
   return n
 })
 </script>

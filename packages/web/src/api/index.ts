@@ -55,6 +55,7 @@ import type {
   StrategyDocItem,
   HotspotData,
   HotLines,
+  LimitUpBoard,
   SectorStocks,
   LhbData,
   LhbStockDetail,
@@ -78,6 +79,8 @@ export const api = {
   /** 今日炒作主线：原因板块 + 催化 + 3 只龙头。只有一次上游请求，先渲染它 */
   hotlines: (limit = 10) =>
     http.get<HotLines>('/market/hotlines', { params: { limit } }),
+  limitUp: (date?: string) =>
+    http.get<LimitUpBoard>('/market/limit-up', { params: date ? { date } : {} }),
   /** 板块成分股：行业传板块名，概念传 gn_xxx 代码 */
   sectorStocks: (kind: 'industry' | 'concept', key: string, limit = 40) =>
     http.get<SectorStocks>('/market/sector-stocks', { params: { kind, key, limit } }),

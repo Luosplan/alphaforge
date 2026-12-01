@@ -1334,6 +1334,50 @@ export interface HotLines {
   items: HotLine[]
 }
 
+/** 每日涨停榜里的一只票 */
+export interface LimitUpStock {
+  code: string
+  name: string
+  price: number
+  change_pct: number
+  /** 成交额（亿元） */
+  amount: number
+  float_mv: number
+  turnover: number
+  boards: number
+  boards_label: string
+  first_seal: string
+  last_seal: string
+  /** 封单金额（亿元） */
+  seal_fund: number
+  broken: number
+  industry: string
+  stat_days: number
+  stat_count: number
+  score: number
+}
+
+export interface LimitUpTier {
+  boards: number
+  label: string
+  count: number
+  items: LimitUpStock[]
+}
+
+/** /market/limit-up：按连板数分层的每日涨停 */
+export interface LimitUpBoard {
+  date: string | null
+  available: boolean
+  /** true = 上游空，退回本地因子表（无封单/首封） */
+  local: boolean
+  total: number
+  max_boards: number
+  down_total?: number
+  summary: Array<{ boards: number; label: string; count: number }>
+  tiers: LimitUpTier[]
+  items: LimitUpStock[]
+}
+
 /** 板块成分股的一行当日行情 */
 export interface SectorStock {
   code: string

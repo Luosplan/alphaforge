@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from alphaforge_core.indicators import compute_all
 from alphaforge_engine import hotspot as hotspot_engine
 from alphaforge_engine import lhb as lhb_engine
+from alphaforge_engine import zt_board as zt_board_engine
 from alphaforge_engine.panorama import global_book, index_book, market_temperature
 from alphaforge_engine.profile import company_profile
 from alphaforge_engine.signal import active_plans
@@ -197,6 +198,18 @@ def hotlines(request: Request, limit: int = Query(10, ge=3, le=20)):
     板块强度榜要重算全市场日线（首次约 3 秒）。前端先渲染主线。
     """
     return ok(hotspot_engine.lines(market(), limit=limit))
+
+
+@router.get("/limit-up")
+def limit_up_board(
+    request: Request,
+    date: str | None = Query(None, description="交易日 YYYY-MM-DD，缺省取库内最新"),
+):
+    """每日涨停榜，按连板数分层（首板 / 2 连板 / 3 连板…）。
+
+    与热点页同源（东财涨停池）；上游空时退回本地因子表。金额单位亿元。
+    """
+    return ok(zt_board_engine.build(market(), date=date))
 
 
 @router.get("/hotspot")
