@@ -56,6 +56,7 @@ import type {
   HotspotData,
   HotLines,
   LimitUpBoard,
+  AnomalyBoard,
   SectorStocks,
   LhbData,
   LhbStockDetail,
@@ -81,6 +82,9 @@ export const api = {
     http.get<HotLines>('/market/hotlines', { params: { limit } }),
   limitUp: (date?: string) =>
     http.get<LimitUpBoard>('/market/limit-up', { params: date ? { date } : {} }),
+  /** 短线异动：拉升 / 跌停 / 快速大单 */
+  anomaly: (kind: 'all' | 'surge' | 'limit_down' | 'large_buy' = 'all', force = false) =>
+    http.get<AnomalyBoard>('/market/anomaly', { params: { kind, force } }),
   /** 板块成分股：行业传板块名，概念传 gn_xxx 代码 */
   sectorStocks: (kind: 'industry' | 'concept', key: string, limit = 40) =>
     http.get<SectorStocks>('/market/sector-stocks', { params: { kind, key, limit } }),

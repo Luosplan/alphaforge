@@ -154,6 +154,32 @@ def board_of(code6: str) -> tuple[str, str]:
     return "SZ", "主板"
 
 
+def node_top(node: str, limit: int = 50, sort: str = "changepercent") -> list[dict]:
+    """板块节点内涨幅榜（一页）。
+
+    `node` 用 `gn_xxx` 之类概念节点，比翻全 A（`hs_a` 56 页）快一个数量级：
+    短线异动先锁定热门板块，再只盯成分股，发现成本从 ~2s 降到百毫秒级。
+    """
+    limit = max(1, min(int(limit or 50), 100))
+    url = (f"{BASE}/Market_Center.getHQNodeData?page=1&num={limit}"
+           f"&sort={sort}&asc=0&node={node}&symbol=&_s_r_a=init")
+    try:
+        rows = _json(fetch(url, interval=0.1, retries=2, timeout=6.0))
+    except (FetchError, json.JSONDecodeError):
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for r in rows or []:
+        code6 = str(r.get("code") or "")
+        if len(code6) != 6 or code6 in seen:
+            continue
+        seen.add(code6)
+        out.append(_normalize(r, code6))
+        if len(out) >= limit:
+            break
+    return out
+
+
 def snapshot(node: str = NODE_ALL) -> list[dict]:
     """全 A 快照。先问总数，再并行翻页。
 

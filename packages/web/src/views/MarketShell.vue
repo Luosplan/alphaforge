@@ -11,6 +11,7 @@ const router = useRouter()
 
 const active = computed(() => {
   if (route.name === 'limitUp') return 'limitUp'
+  if (route.name === 'anomaly') return 'anomaly'
   if (route.name === 'hotspot') return 'hotspot'
   if (route.name === 'lhb') return 'lhb'
   return 'market'

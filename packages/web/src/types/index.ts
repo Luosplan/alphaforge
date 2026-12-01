@@ -1378,6 +1378,47 @@ export interface LimitUpBoard {
   items: LimitUpStock[]
 }
 
+/** 短线异动的一条信号 */
+export interface AnomalyItem {
+  code: string
+  name: string
+  kind: 'surge' | 'limit_down' | 'large_buy'
+  title: string
+  price: number
+  change_pct: number
+  delta_pct: number
+  /** 成交额（亿元） */
+  amount: number
+  delta_amount: number
+  turnover: number
+  industry: string
+  score: number
+  detail: string
+  /** 快速大单为逐笔近似，非 Level-2 */
+  approx: boolean
+}
+
+/** /market/anomaly */
+export interface AnomalyBoard {
+  as_of: string | null
+  session: string
+  session_label: string
+  live: boolean
+  scan_gap: number
+  /** 板块发现周期（秒） */
+  discover_gap?: number
+  /** 本轮盯住的热门板块 */
+  sectors?: Array<{ kind: string; key: string; name: string; count: number }>
+  available: boolean
+  summary: {
+    surge: number
+    large_buy: number
+    limit_down: number
+    total: number
+  }
+  items: AnomalyItem[]
+}
+
 /** 板块成分股的一行当日行情 */
 export interface SectorStock {
   code: string

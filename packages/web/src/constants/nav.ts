@@ -68,10 +68,11 @@ export const MOBILE_NAV: NavItem[] = [
   { name: 'screener', to: '/screener', label: '选股', icon: 'screener' },
 ]
 
-/** 市场页内页签：个股 / 涨停 / 热点 / 龙虎榜 */
+/** 市场页内页签：个股 / 涨停 / 异动 / 热点 / 龙虎榜 */
 export const MARKET_TABS: Array<{ name: string; to: string; label: string }> = [
   { name: 'market', to: '/market', label: '个股' },
   { name: 'limitUp', to: '/market/limit-up', label: '涨停' },
+  { name: 'anomaly', to: '/market/anomaly', label: '异动' },
   { name: 'hotspot', to: '/market/hotspot', label: '热点' },
   { name: 'lhb', to: '/market/lhb', label: '龙虎榜' },
 ]

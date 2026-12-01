@@ -19,8 +19,9 @@ const tone = computed(() => {
 /** 每个页面一句副标题；数据时刻改由下方工作条承担，顶栏不再重复报时 */
 const PAGE_SUB: Record<string, string> = {
   overview: '明日操作与市场温度',
-  market: '个股 · 涨停 · 热点 · 龙虎榜',
+  market: '个股 · 涨停 · 异动 · 热点 · 龙虎榜',
   limitUp: '按连板数分层的每日涨停',
+  anomaly: '拉升 · 跌停 · 快速大单',
   hotspot: '板块与炒作主线',
   lhb: '资金流向与席位',
   screener: '多因子研究（不记账）',
@@ -35,6 +36,7 @@ const PAGE_LABEL: Record<string, string> = {
   hotspot: '市场',
   lhb: '市场',
   limitUp: '市场',
+  anomaly: '市场',
   trades: '持仓',
 }
 const pageLabel = computed(

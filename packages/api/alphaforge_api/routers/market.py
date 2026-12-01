@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query, Request
 
 from alphaforge_core.indicators import compute_all
+from alphaforge_engine import anomaly as anomaly_engine
 from alphaforge_engine import hotspot as hotspot_engine
 from alphaforge_engine import lhb as lhb_engine
 from alphaforge_engine import zt_board as zt_board_engine
@@ -210,6 +211,22 @@ def limit_up_board(
     与热点页同源（东财涨停池）；上游空时退回本地因子表。金额单位亿元。
     """
     return ok(zt_board_engine.build(market(), date=date))
+
+
+@router.get("/anomaly")
+def anomaly_board(
+    request: Request,
+    kind: str = Query("all", description="all / surge / limit_down / large_buy"),
+    force: bool = Query(False, description="强制重扫全 A 快照"),
+):
+    """短线异动：异动拉升 / 跌停 / 快速大单（逐笔近似）。
+
+    板块优先发现（行业库 + 概念一页涨幅榜），再对成分 1s hq 差分。
+    """
+    allowed = {"all", "surge", "limit_down", "large_buy"}
+    if kind not in allowed:
+        kind = "all"
+    return ok(anomaly_engine.build(market(), kind=kind, force=force))
 
 
 @router.get("/hotspot")
