@@ -82,10 +82,10 @@ onBeforeUnmount(() => {
   width: 100%;
   max-width: 1680px;
   margin: 0 auto;
-  padding: 12px;
+  padding: 14px 16px 20px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
 .fade-enter-active,

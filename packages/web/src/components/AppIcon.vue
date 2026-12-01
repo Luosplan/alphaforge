@@ -99,6 +99,13 @@ withDefaults(defineProps<{ name: string; collapsed?: boolean }>(), { collapsed: 
       <circle cx="18.4" cy="12" r="1.35" fill="currentColor" stroke="none" />
     </template>
 
+    <!-- 数据：圆柱库 + 同步箭头 -->
+    <template v-else-if="name === 'data'">
+      <ellipse cx="12" cy="6.2" rx="7.2" ry="2.6" />
+      <path d="M4.8 6.2v11.2c0 1.4 3.2 2.6 7.2 2.6s7.2-1.2 7.2-2.6V6.2" />
+      <path d="M4.8 12c0 1.4 3.2 2.6 7.2 2.6s7.2-1.2 7.2-2.6" />
+    </template>
+
     <!-- 搜索 -->
     <template v-else-if="name === 'search'">
       <circle cx="10.6" cy="10.6" r="6.4" />

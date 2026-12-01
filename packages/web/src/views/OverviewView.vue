@@ -36,7 +36,6 @@ const loading = ref(true)
    计划卡的现价顺路一起问——`/market/live` 支持批量，多带 4 个代码不多花请求。 */
 const liveCodes = ref<string[]>([])
 const live = useLiveQuotes(liveCodes)
-const livePlans = computed(() => live.items.value)
 
 const cnIndices = computed<IndexQuote[]>(() =>
   live.indices.value.length ? live.indices.value : snapshot.value,
@@ -115,11 +114,7 @@ async function loadOverview(silent = false) {
       ...(overview.tomorrow?.buys ?? []),
       ...(overview.tomorrow?.sells ?? []),
     ]
-    const codes = [
-      ...ops.map((o) => o.code),
-      ...(overview.holdings ?? []).map((h) => h.code),
-    ]
-    liveCodes.value = [...new Set(codes)].slice(0, 16)
+    liveCodes.value = [...new Set(ops.map((o) => o.code))].slice(0, 12)
   } finally {
     if (!silent) loading.value = false
   }
@@ -148,22 +143,6 @@ const opsCount = computed(() => buys.value.length + sells.value.length)
 const paperStale = computed(() => Boolean(data.value?.meta?.paper_stale))
 const warnAlerts = computed(() =>
   (data.value?.alerts ?? []).filter((a) => a.level !== 'INFO'),
-)
-
-const liveHoldings = computed(() =>
-  (data.value?.holdings ?? []).map((h) => {
-    const q = livePlans.value[h.code]
-    if (!q?.live || !(Number(q.price) > 0)) return h
-    const price = Number(q.price)
-    const prev = Number(q.prev_close || 0) || h.price
-    return {
-      ...h,
-      price,
-      change_pct: prev ? (price / prev - 1) * 100 : h.change_pct,
-      pnl_pct: h.cost ? (price / h.cost - 1) * 100 : h.pnl_pct,
-      pnl: h.cost ? (price - h.cost) * h.shares : h.pnl,
-    }
-  }),
 )
 
 const liveTag = computed(() =>
@@ -197,6 +176,14 @@ function openIndex(code: string) {
 <template>
   <div class="page" v-loading="loading" element-loading-text="加载行情与计划…">
     <template v-if="data">
+      <section v-if="!store.dataStatus?.ready" class="panel data-cta">
+        <div class="stale-text">
+          <b>本地库还没就绪</b>
+          <span>先去数据中心同步日线，再推进模拟盘，今日操作才会有数。</span>
+        </div>
+        <el-button type="primary" size="small" @click="router.push('/data')">打开数据中心</el-button>
+      </section>
+
       <!-- 关键指数：境内 / 全球 -->
       <section class="panel">
         <div class="panel-head">
@@ -426,103 +413,6 @@ function openIndex(code: string) {
         </div>
       </section>
 
-      <!-- 市场温度 + 持仓速览 -->
-      <div class="dash section-gap">
-        <section class="panel">
-          <div class="panel-head">
-            <div class="panel-title">市场温度</div>
-            <span class="panel-sub num">{{ data.trade_date }}</span>
-          </div>
-          <div class="panel-body market-body">
-            <div class="temp-block">
-              <MarketGauge
-                :score="data.market.temperature.score"
-                :label="data.market.temperature.label"
-              />
-              <p class="temp-advice">{{ data.market.temperature.advice }}</p>
-            </div>
-
-            <div class="breadth-block">
-              <div class="breadth-bar">
-                <span class="seg-up" :style="{ width: `${breadth.up}%` }" />
-                <span class="seg-down" :style="{ width: `${breadth.down}%` }" />
-              </div>
-              <div class="breadth-legend">
-                <span class="up num">{{ data.market.up }} 涨</span>
-                <span class="down num">{{ data.market.down }} 跌</span>
-                <span class="muted num">{{ data.market.flat }} 平</span>
-              </div>
-            </div>
-
-            <div class="mini-stats">
-              <div class="mini">
-                <span class="k">涨停</span><span class="v num up">{{ data.market.limit_up }}</span>
-              </div>
-              <div class="mini">
-                <span class="k">跌停</span><span class="v num down">{{ data.market.limit_down }}</span>
-              </div>
-              <div class="mini">
-                <span class="k">成交额</span><span class="v num">{{ fmtAmount(data.market.amount) }}</span>
-              </div>
-            </div>
-
-            <div class="flow">
-              <div class="flow-title">板块主力净流入 <span class="muted">（近 5 日，亿元）</span></div>
-              <div v-for="f in data.sector_flow_top" :key="f.name" class="flow-row">
-                <span class="flow-name ellipsis">{{ f.name }}</span>
-                <div class="flow-track">
-                  <span
-                    class="flow-fill"
-                    :class="f.net_inflow >= 0 ? 'pos' : 'neg'"
-                    :style="{ width: `${Math.min(Math.abs(f.net_inflow) / 30 * 100, 100)}%` }"
-                  />
-                </div>
-                <span class="flow-val num" :class="f.net_inflow >= 0 ? 'up' : 'down'">
-                  {{ f.net_inflow > 0 ? '+' : '' }}{{ f.net_inflow.toFixed(1) }}
-                </span>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-head">
-            <div class="panel-title">
-              持仓速览
-              <span v-if="liveTag" class="panel-sub">{{ liveTag }}</span>
-            </div>
-            <el-button text size="small" @click="router.push('/portfolio')">
-              详情 <el-icon><ArrowRight /></el-icon>
-            </el-button>
-          </div>
-          <div class="panel-body hold-list">
-            <div class="hold-head">
-              <span>标的</span>
-              <span>现价</span>
-              <span>今日</span>
-              <span>浮动</span>
-              <span class="hide-mobile">权重</span>
-            </div>
-            <div
-              v-for="h in liveHoldings"
-              :key="h.code"
-              class="hold-row"
-              @click="router.push({ name: 'market', query: { code: h.code } })"
-            >
-              <div class="hold-ident">
-                <span class="hold-name">{{ h.name }}</span>
-                <span class="hold-code num">{{ h.code }}</span>
-              </div>
-              <span class="num hv">{{ fmtNum(h.price) }}</span>
-              <span class="num hv" :class="toneOf(h.change_pct)">{{ fmtPct(h.change_pct) }}</span>
-              <span class="num hv" :class="toneOf(h.pnl)">{{ fmtPct(h.pnl_pct) }}</span>
-              <span class="num hv hide-mobile hp">{{ h.weight.toFixed(1) }}%</span>
-            </div>
-            <div v-if="!liveHoldings.length" class="ops-empty">暂无持仓</div>
-          </div>
-        </section>
-      </div>
-
       <section v-if="warnAlerts.length" class="panel section-gap">
         <div class="panel-head">
           <div class="panel-title">需要处理</div>
@@ -533,6 +423,69 @@ function openIndex(code: string) {
             <div class="alert-text">
               <div class="alert-title">{{ a.title }}</div>
               <div class="alert-detail">{{ a.detail }}</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 市场温度：持仓明细只在「持仓」页，这里不再重复一张表 -->
+      <section class="panel section-gap">
+        <div class="panel-head">
+          <div class="panel-title">市场温度</div>
+          <div class="panel-actions">
+            <span class="panel-sub num">{{ data.trade_date }}</span>
+            <el-button text size="small" @click="router.push('/portfolio')">
+              持仓 <el-icon><ArrowRight /></el-icon>
+            </el-button>
+          </div>
+        </div>
+        <div class="panel-body market-body">
+          <div class="temp-block">
+            <MarketGauge
+              :score="data.market.temperature.score"
+              :label="data.market.temperature.label"
+            />
+            <p class="temp-advice">{{ data.market.temperature.advice }}</p>
+          </div>
+
+          <div class="breadth-block">
+            <div class="breadth-bar">
+              <span class="seg-up" :style="{ width: `${breadth.up}%` }" />
+              <span class="seg-down" :style="{ width: `${breadth.down}%` }" />
+            </div>
+            <div class="breadth-legend">
+              <span class="up num">{{ data.market.up }} 涨</span>
+              <span class="down num">{{ data.market.down }} 跌</span>
+              <span class="muted num">{{ data.market.flat }} 平</span>
+            </div>
+          </div>
+
+          <div class="mini-stats">
+            <div class="mini">
+              <span class="k">涨停</span><span class="v num up">{{ data.market.limit_up }}</span>
+            </div>
+            <div class="mini">
+              <span class="k">跌停</span><span class="v num down">{{ data.market.limit_down }}</span>
+            </div>
+            <div class="mini">
+              <span class="k">成交额</span><span class="v num">{{ fmtAmount(data.market.amount) }}</span>
+            </div>
+          </div>
+
+          <div class="flow">
+            <div class="flow-title">板块主力净流入 <span class="muted">（近 5 日，亿元）</span></div>
+            <div v-for="f in data.sector_flow_top" :key="f.name" class="flow-row">
+              <span class="flow-name ellipsis">{{ f.name }}</span>
+              <div class="flow-track">
+                <span
+                  class="flow-fill"
+                  :class="f.net_inflow >= 0 ? 'pos' : 'neg'"
+                  :style="{ width: `${Math.min(Math.abs(f.net_inflow) / 30 * 100, 100)}%` }"
+                />
+              </div>
+              <span class="flow-val num" :class="f.net_inflow >= 0 ? 'up' : 'down'">
+                {{ f.net_inflow > 0 ? '+' : '' }}{{ f.net_inflow.toFixed(1) }}
+              </span>
             </div>
           </div>
         </div>
@@ -553,6 +506,22 @@ function openIndex(code: string) {
 
 .section-gap {
   margin-top: 16px;
+}
+
+.panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.data-cta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--af-warn, #b54708) 28%, var(--af-border));
+  background: color-mix(in srgb, var(--af-warn, #b54708) 8%, var(--af-surface));
 }
 
 /* ---------------------------------------------------------------- 页签 */

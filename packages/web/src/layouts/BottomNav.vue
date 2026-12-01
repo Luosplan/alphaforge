@@ -1,19 +1,25 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { useRoute } from 'vue-router'
-import { NAV_ITEMS } from '@/constants/nav'
+import { MOBILE_NAV } from '@/constants/nav'
 import AppIcon from '@/components/AppIcon.vue'
 
 const route = useRoute()
+const activeName = computed(() => {
+  const n = route.name as string
+  if (n === 'hotspot' || n === 'lhb') return 'market'
+  return n
+})
 </script>
 
 <template>
   <nav class="bottom">
     <router-link
-      v-for="item in NAV_ITEMS"
+      v-for="item in MOBILE_NAV"
       :key="item.name"
       :to="item.to"
       class="tab"
-      :class="{ active: route.name === item.name }"
+      :class="{ active: activeName === item.name }"
     >
       <AppIcon :name="item.icon" />
       <span>{{ item.short ?? item.label }}</span>

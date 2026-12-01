@@ -2,14 +2,18 @@
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAppStore } from '@/stores/app'
-import { NAV_ITEMS } from '@/constants/nav'
+import { NAV_GROUPS } from '@/constants/nav'
 import AppIcon from '@/components/AppIcon.vue'
 
 const route = useRoute()
 const store = useAppStore()
 
 const collapsed = computed(() => store.navCollapsed)
-const activeName = computed(() => route.name as string)
+const activeName = computed(() => {
+  const n = route.name as string
+  if (n === 'hotspot' || n === 'lhb') return 'market'
+  return n
+})
 
 const accountName = computed(() => store.accountName)
 const accountMode = computed(() => store.accountMode)
@@ -27,20 +31,22 @@ const initial = computed(() => accountName.value.slice(0, 1))
     </router-link>
 
     <nav class="menu">
-      <router-link
-        v-for="item in NAV_ITEMS"
-        :key="item.name"
-        :to="item.to"
-        class="item"
-        :class="{ active: activeName === item.name }"
-        :title="collapsed ? item.label : undefined"
-      >
-        <span class="ico"><AppIcon :name="item.icon" /></span>
-        <span class="label">{{ item.label }}</span>
-      </router-link>
+      <section v-for="group in NAV_GROUPS" :key="group.id" class="group">
+        <div v-if="!collapsed" class="group-label">{{ group.label }}</div>
+        <router-link
+          v-for="item in group.items"
+          :key="item.name"
+          :to="item.to"
+          class="item"
+          :class="{ active: activeName === item.name }"
+          :title="collapsed ? item.label : undefined"
+        >
+          <span class="ico"><AppIcon :name="item.icon" /></span>
+          <span class="label">{{ item.label }}</span>
+        </router-link>
+      </section>
     </nav>
 
-    <!-- 底部账号区：头像 + 账户名 + 账户类型 -->
     <div class="side-foot">
       <button
         class="account"
@@ -63,8 +69,6 @@ const initial = computed(() => accountName.value.slice(0, 1))
 .side {
   flex: 0 0 auto;
   width: 232px;
-  /* 外壳不再滚动，sticky 在这个容器里已无参照可贴，改成撑满外壳高度。
-     导航列表自己滚（.nav 那层有 overflow-y: auto）。 */
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -79,7 +83,6 @@ const initial = computed(() => accountName.value.slice(0, 1))
   width: 64px;
 }
 
-/* ------------------------------------------------------------ 品牌区 */
 .brand {
   flex: 0 0 auto;
   display: flex;
@@ -96,7 +99,6 @@ const initial = computed(() => accountName.value.slice(0, 1))
   justify-content: center;
 }
 
-/* 品牌块是全站唯一使用实心品牌蓝的地方，导航选中态只借它的浅底 */
 .mark {
   flex: 0 0 28px;
   width: 28px;
@@ -137,7 +139,6 @@ const initial = computed(() => accountName.value.slice(0, 1))
   white-space: nowrap;
 }
 
-/* -------------------------------------------------------------- 菜单 */
 .menu {
   flex: 1;
   min-height: 0;
@@ -145,8 +146,23 @@ const initial = computed(() => accountName.value.slice(0, 1))
   overflow-x: hidden;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 10px;
   padding: 12px 10px;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.group-label {
+  padding: 4px 10px 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--af-rail-muted);
+  text-transform: none;
 }
 
 .item {
@@ -168,7 +184,6 @@ const initial = computed(() => accountName.value.slice(0, 1))
   color: var(--af-rail-ink);
 }
 
-/* 选中态：浅品牌底 + 品牌字。不画左侧竖条——它贴着视口边缘时会被读成滚动条 */
 .item.active {
   background: var(--af-rail-3);
   color: var(--af-brand);
@@ -193,7 +208,6 @@ const initial = computed(() => accountName.value.slice(0, 1))
   transition: opacity 0.14s ease;
 }
 
-/* --------------------------------------------------------- 底部账号 */
 .side-foot {
   flex: 0 0 auto;
   padding: 10px;
@@ -274,7 +288,6 @@ const initial = computed(() => accountName.value.slice(0, 1))
   color: var(--af-ink-2);
 }
 
-/* ------------------------------------------------------- 折叠态 */
 .side.collapsed .item {
   justify-content: center;
   gap: 0;
@@ -294,6 +307,10 @@ const initial = computed(() => accountName.value.slice(0, 1))
 
 .side.collapsed .menu {
   padding: 12px 12px;
+}
+
+.side.collapsed .group-label {
+  display: none;
 }
 
 .side.collapsed .side-foot {

@@ -32,6 +32,7 @@ import { fmtMoney, fmtPct, toneOf } from '@/utils/format'
 import EquityChart from '@/components/EquityChart.vue'
 import PlayBook from '@/components/PlayBook.vue'
 import StrategyEditor from '@/components/StrategyEditor.vue'
+import KnowledgeView from '@/views/KnowledgeView.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -50,7 +51,7 @@ const overId = ref('')
 const detail = ref<LabStrategyDetail | null>(null)
 /* 右栏页签。`board` 只在「全部策略」下存在：选中某条策略之后，
  * 首屏是它的收益概览，计划卡、测试收益、模拟盘、进化各占一页。 */
-const rightTab = ref<'board' | 'overview' | 'plans' | 'backtest' | 'paper' | 'evolution'>('board')
+const rightTab = ref<'board' | 'overview' | 'plans' | 'backtest' | 'paper' | 'evolution' | 'docs'>('board')
 const rightTags = computed(() =>
   active.value
     ? ([
@@ -59,10 +60,12 @@ const rightTags = computed(() =>
         { key: 'backtest', label: '测试收益' },
         { key: 'paper', label: '模拟盘' },
         { key: 'evolution', label: '自进化' },
+        { key: 'docs', label: '知识库' },
       ] as const)
     : ([
         { key: 'board', label: '策略列表' },
         { key: 'plans', label: '计划卡' },
+        { key: 'docs', label: '知识库' },
       ] as const),
 )
 const planFilter = ref<'ALL' | 'ENTRY' | 'ADD'>('ALL')
@@ -416,8 +419,12 @@ async function loadDetail(id: string) {
 }
 
 watch(activeId, (id) => {
-  if (!id) rightTab.value = 'board'
-  else if (rightTab.value === 'board') rightTab.value = 'overview'
+  // 知识库 / 计划卡在「全部」与「单策略」都有，切左栏时不要把人踢走
+  if (!id) {
+    if (rightTab.value !== 'docs' && rightTab.value !== 'plans') rightTab.value = 'board'
+  } else if (rightTab.value === 'board') {
+    rightTab.value = 'overview'
+  }
   loadDetail(id)
 })
 
@@ -704,8 +711,8 @@ function applyRouteQuery() {
   const tab = typeof route.query.tab === 'string' ? route.query.tab : ''
   if (strategy) activeId.value = strategy
   const allowed = activeId.value
-    ? ['overview', 'plans', 'backtest', 'paper', 'evolution']
-    : ['board', 'plans']
+    ? ['overview', 'plans', 'backtest', 'paper', 'evolution', 'docs']
+    : ['board', 'plans', 'docs']
   if (allowed.includes(tab)) {
     rightTab.value = tab as typeof rightTab.value
   }
@@ -1771,6 +1778,10 @@ onBeforeUnmount(stopPoll)
                 </template>
                 <div v-else class="empty">正在加载…</div>
                 </div>
+
+                <div v-if="rightTab === 'docs'" class="docs-pane">
+                  <KnowledgeView embedded />
+                </div>
               </template>
             </div>
           </div>
@@ -2370,6 +2381,10 @@ onBeforeUnmount(stopPoll)
   font-size: 10.5px;
   color: var(--af-ink-3);
   margin-top: 1px;
+}
+
+.docs-pane {
+  min-height: 480px;
 }
 
 .empty {

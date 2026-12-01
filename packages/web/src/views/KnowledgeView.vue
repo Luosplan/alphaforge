@@ -3,11 +3,14 @@
  * 知识库：每种策略一篇经验 md + 流程说明。
  *
  * 只渲染 md：要回答的是「试过什么、为何亏、怎么改」，不是当日结构化面板。
+ * `embedded`：嵌在策略页签里时收掉外层大标题，避免和 Lab 页签文案叠两层。
  */
 import { onMounted, ref } from 'vue'
 import { api } from '@/api'
 import type { StrategyDocItem } from '@/types'
 import MarkdownDoc from '@/components/MarkdownDoc.vue'
+
+withDefaults(defineProps<{ embedded?: boolean }>(), { embedded: false })
 
 const loading = ref(true)
 const items = ref<StrategyDocItem[]>([])
@@ -42,8 +45,8 @@ onMounted(loadIndex)
 </script>
 
 <template>
-  <div class="docs" v-loading="loading">
-    <section class="d-head">
+  <div class="docs" :class="{ embedded }" v-loading="loading">
+    <section v-if="!embedded" class="d-head">
       <div class="d-title">
         知识库
         <span class="muted">策略经验与系统流程：提高收益、控制回撤、亏损归因与反思</span>
@@ -86,6 +89,10 @@ onMounted(loadIndex)
   gap: 12px;
   min-height: 0;
   flex: 1;
+}
+
+.docs.embedded {
+  gap: 0;
 }
 
 .d-head {

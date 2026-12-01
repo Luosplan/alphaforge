@@ -170,7 +170,7 @@ core  ←  data  ←  engine  ←  api  →  web
 | M03 持仓跟踪 | `engine/portfolio.py` + `PortfolioView` | ✅ P0 完成 | 来源为实验室各策略账户的成交：加权成本、可卖数量、浮盈、权重、策略归属、待成交委托 |
 | M04 成交记录 | `routers/portfolio.py` | ✅ P0 完成 | 计划卡挂单 → 次日开盘成交 → 账本记账；不做手工录入，页面上每笔都能对上计划卡 |
 | M05 多因子选股 | `engine/selector.py` + `ScreenerView` | ✅ P0 完成 | 三模式（多因子 / AI 问股 / 条件筛选）、34 个字段、策略 CRUD、Z-score 加权、行业分散 |
-| M06 区间计划卡 | `engine/signal.py` + `SignalsView` | ✅ P0 完成 | 候选取自选股 Top-N（不再写死名单）、ATR + 布林合成四区、4:3:3 分批、R:R、置信度、失效条件、可移除/恢复 |
+| M06 区间计划卡 | `engine/signal.py` + `LabView` 计划卡页签 | ✅ P0 完成 | 候选取自选股 Top-N、ATR + 布林四区、分批、R:R、置信度；入口在策略页（旧独立 Signals 页已并入） |
 | M07 事前风控 | `portfolio.check_plan` | ✅ P0 完成 | 单票 15% / 行业 30% / 总仓 90% / 单笔风险 1% |
 | M08 绩效分析 | `core/metrics.py` + `PortfolioView` | ✅ P1 完成 | 年化、波动、回撤、夏普、索提诺、卡玛、回撤持续天数 |
 | M09 净值曲线 | `portfolio.equity_curve` | ✅ P1 完成 | 按建仓日回放，与「市值 − 成本」口径对齐；归一化对比沪深 300 |
@@ -527,8 +527,8 @@ node scripts/shots.cjs "/overview,/market" 1440x1000 tag   # 分区截图
 | PUT | `/sys/profile` | 保存个人设置（只提交改动项，越界返回 422） |
 | GET | `/data/status` | 数据状态：覆盖标的数、截至交易日、各表行数、最近同步 |
 | POST | `/data/sync` | 触发后台同步（并发时返回 409） |
-| GET | `/data/sources` | 数据来源与口径说明（前端详情弹窗直接渲染） |
-| GET | `/overview` | 首页聚合（账户 + 绩效 + 市场 + 计划卡 + 告警） |
+| GET | `/data/sources` | 数据来源与口径说明（前端「数据中心」页渲染） |
+| GET | `/overview` | 今日页聚合（市场 + 明日操作 + 告警） |
 | GET | `/market/overview` | 市场全景：涨跌家数、涨跌停、成交额、7 大指数、温度 |
 | GET | `/market/indices` | 7 大指数快照（点位 / 涨跌 / 成交额 / 成分家数 / 迷你走势） |
 | GET | `/market/indices/{code}?days=` | 单指数详情（区间走势 + 成分涨跌） |
@@ -613,7 +613,9 @@ node scripts/shots.cjs "/overview,/market" 1440x1000 tag   # 分区截图
 - **不用等距阴影卡片**。区块层级靠 1px 边框与底色差，而不是投影
 - **面板头固定 46px**，标题 13px/650，副标题 11.5px 灰
 - **数字一律** `tabular-nums`，避免涨跌跳动时列宽抖动
-- 导航为**左侧边栏**（品牌区 + 图标菜单 + 底部账号区）+ 移动端底部 tab；
+- 导航为**左侧边栏**（主路径 / 研究 / 系统三组）+ 移动端底部 5 tab（今日·持仓·策略·市场·选股）；
+同步独立成「数据中心」页（`/data`），顶栏工作条只保留快捷同步/推进；
+热点与龙虎并入「市场」页签；知识库并入「策略」页签；
 导航项由 `constants/nav.ts` 单一数据源生成，折叠状态存 `localStorage`
 - **折叠开关放在顶栏最左侧**，不放在侧栏底部——底部留给账号信息
 （头像 + 账户名 + 账户模式 + 更多），折叠后账号区只留居中头像；
