@@ -15,6 +15,7 @@ const routes = [
   },
   { path: '/screener', name: 'screener', component: () => import('@/views/ScreenerView.vue'), meta: { title: '选股' } },
   { path: '/portfolio', name: 'portfolio', component: () => import('@/views/PortfolioView.vue'), meta: { title: '持仓' } },
+  { path: '/portfolio/trades', name: 'trades', component: () => import('@/views/TradesView.vue'), meta: { title: '成交流水' } },
   { path: '/lab', name: 'lab', component: () => import('@/views/LabView.vue'), meta: { title: '策略' } },
   { path: '/data', name: 'data', component: () => import('@/views/DataView.vue'), meta: { title: '数据' } },
   { path: '/watch', name: 'watch', component: () => import('@/views/WatchView.vue'), meta: { title: '盯盘' } },

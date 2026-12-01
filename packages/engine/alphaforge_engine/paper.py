@@ -375,6 +375,8 @@ def _advance(engine, feed: _Feed, account: dict, prof: dict, date_s: str,
     # 减仓排在最前面：同一天既有减仓又有加仓时，先卖出再买，否则「现金不够」
     # 会让本来能成交的加仓单被跳过（卖出的钱就在同一次开盘里）。
     orders = list(account.get("orders") or [])
+    prev_plans = list(account.get("plans") or [])
+    trade_seq_before = len(trades)
     held_codes = {p["code"] for p in positions}
     pos_by_code = {p["code"]: p for p in positions}
     nav_open = cash + _market_value(positions, feed)
@@ -631,8 +633,12 @@ def _advance(engine, feed: _Feed, account: dict, prof: dict, date_s: str,
         # 哪张委托开盘被哪道闸门挡掉。只留最近几天，够追溯「买的那天」。
         "screens": journal.push_screen(account, meta["screen"]) if meta else
                    list(account.get("screens") or []),
+        # 完整撮合对照（成交/未成交/滑点），策略页「成交」页签直接读这里。
+        # 以前只落 skips，页面上看不到「计划卡到底有没有变成钱」。
         "execution": ([*list(account.get("execution") or []),
-                       {"date": date_s, "skips": skips}])[-journal.ACCOUNT_KEEP:],
+                       {**match_orders(orders, prev_plans,
+                                       trades[trade_seq_before:], date_s, log=log),
+                        "skips": skips}])[-journal.ACCOUNT_KEEP:],
         # 每次推进都覆盖：这份复核是「今天这次」的结论，留着昨天的只会让
         # 卡片上出现一张过期的否决理由。
         "llm_review": (meta or {}).get("review"),
@@ -1438,5 +1444,7 @@ def snapshot(engine, account: dict) -> dict:
                                      account.get("params") or {}),
         "equity": (account.get("equity") or [])[-260:],
         "trades": trades[-80:],
+        # 计划卡撮合对照：策略页「成交」页签要看哪些委托成了、哪些被 gap/一字板跳过
+        "execution": list(account.get("execution") or [])[-30:],
         "log": account.get("log") or [],
     }

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import { ArrowRight } from '@element-plus/icons-vue'
 import { api } from '@/api'
 import { useLiveQuotes } from '@/composables/useLiveQuotes'
 import { useAppStore } from '@/stores/app'
@@ -9,18 +11,19 @@ import type {
   Holding,
   LabOverview,
   PortfolioResponse,
-  Trade,
   TradeStats,
 } from '@/types'
 import { fmtAmount, fmtNum, fmtPct, toneOf } from '@/utils/format'
 import EquityChart from '@/components/EquityChart.vue'
 import MetricCard from '@/components/MetricCard.vue'
 
+const router = useRouter()
+
 const store = useAppStore()
 const data = ref<PortfolioResponse | null>(null)
 const equity = ref<EquityResponse | null>(null)
-const trades = ref<Trade[]>([])
 const stats = ref<TradeStats | null>(null)
+const tradeCount = ref(0)
 /* 策略侧的数字（条数 / 胜率 / 卡玛 / 模拟盘净值）从实验室搬到这里：
  * 它们是「这套系统跑到什么水平」的横向对比，跟持仓、净值是同一层问题——
  * 放在实验室顶部反而把「今天选了什么」挤到了首屏之外。 */
@@ -128,8 +131,8 @@ async function load(silent = false) {
     const [pf, eq, tr] = await Promise.all([api.portfolio(), api.equity(range.value), api.trades()])
     data.value = pf
     equity.value = eq
-    trades.value = tr.items
     stats.value = tr.stats
+    tradeCount.value = tr.items.length
     liveCodes.value = (pf.holdings ?? []).map((h) => h.code)
     try {
       lab.value = await api.labOverview()
@@ -387,67 +390,31 @@ watch(
         </div>
       </section>
 
-      <section class="panel">
+      <section class="panel trades-entry">
         <div class="panel-head">
           <div class="panel-title">
             成交流水
-            <span class="panel-sub">模拟盘</span>
+            <span class="panel-sub">明细已拆到独立页，避免占满持仓主屏</span>
           </div>
-          <span class="chip">最近 {{ Math.min(trades.length, 30) }} 笔</span>
+          <el-button type="primary" plain size="small" @click="router.push('/portfolio/trades')">
+            查看全部 {{ tradeCount }} 笔
+            <el-icon class="el-icon--right"><ArrowRight /></el-icon>
+          </el-button>
         </div>
-
-        <div class="panel-body">
-          <div class="trade-stats" v-if="stats">
+        <div class="panel-body" v-if="stats">
+          <div class="trade-stats">
             <div class="ts"><span class="k">成交笔数</span><span class="v num">{{ stats.trade_count }}</span></div>
             <div class="ts"><span class="k">已了结</span><span class="v num">{{ stats.closed_count }}</span></div>
             <div class="ts"><span class="k">胜率</span><span class="v num">{{ stats.win_rate }}%</span></div>
-            <div class="ts"><span class="k">已实现盈亏</span><span class="v num" :class="toneOf(stats.realized_pnl)">{{ fmtNum(stats.realized_pnl, 0) }}</span></div>
-            <div class="ts"><span class="k">累计费用</span><span class="v num">{{ fmtNum(stats.total_fee + stats.total_tax, 0) }}</span></div>
+            <div class="ts">
+              <span class="k">已实现盈亏</span>
+              <span class="v num" :class="toneOf(stats.realized_pnl)">{{ fmtNum(stats.realized_pnl, 0) }}</span>
+            </div>
+            <div class="ts">
+              <span class="k">累计费用</span>
+              <span class="v num">{{ fmtNum(stats.total_fee + stats.total_tax, 0) }}</span>
+            </div>
             <div class="ts"><span class="k">费用 / 毛利</span><span class="v num">{{ stats.cost_ratio }}%</span></div>
-          </div>
-
-          <div class="table-wrap">
-            <el-table :data="trades.slice(0, 30)" size="small" style="width: 100%">
-              <el-table-column label="成交时间" :width="store.isMobile ? 64 : 108" align="center">
-                <template #default="{ row }">
-                  <div class="cell-time">
-                    <span class="num">{{ store.isMobile ? row.trade_date.slice(5) : row.trade_date }}</span>
-                    <span class="sub num">{{ row.trade_time || '—' }}</span>
-                  </div>
-                </template>
-              </el-table-column>
-              <el-table-column label="标的" :min-width="store.isMobile ? 96 : 150" align="center">
-                <template #default="{ row }">
-                  <span class="cn">{{ row.name }}</span>
-                  <span class="cc num"> {{ row.code }}</span>
-                </template>
-              </el-table-column>
-              <el-table-column label="方向" :width="store.isMobile ? 66 : 80" align="center">
-                <template #default="{ row }">
-                  <span class="chip" :class="row.side === 'BUY' ? 'up' : 'down'">
-                    {{ row.side === 'BUY' ? '买入' : '卖出' }}
-                  </span>
-                </template>
-              </el-table-column>
-              <el-table-column label="成交价 / 当时涨幅" :width="store.isMobile ? 96 : 124" align="center">
-                <template #default="{ row }">
-                  <div class="cell-px">
-                    <span class="num">{{ row.price.toFixed(2) }}</span>
-                    <span class="sub num" :class="toneOf(row.change_pct)">{{ fmtPct(row.change_pct) }}</span>
-                  </div>
-                </template>
-              </el-table-column>
-              <el-table-column label="数量" :width="store.isMobile ? 72 : 88" align="center">
-                <template #default="{ row }"><span class="num">{{ row.shares }}</span></template>
-              </el-table-column>
-              <el-table-column v-if="!store.isMobile" label="金额" width="108" align="center">
-                <template #default="{ row }"><span class="num">{{ fmtNum(row.amount, 0) }}</span></template>
-              </el-table-column>
-              <el-table-column v-if="store.device === 'desktop'" prop="strategy" label="策略" width="88" align="center" />
-              <el-table-column v-if="!store.isMobile" label="备注" min-width="140" align="center">
-                <template #default="{ row }"><span class="muted">{{ row.note }}</span></template>
-              </el-table-column>
-            </el-table>
           </div>
         </div>
       </section>

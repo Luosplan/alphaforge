@@ -51,12 +51,13 @@ const overId = ref('')
 const detail = ref<LabStrategyDetail | null>(null)
 /* 右栏页签。`board` 只在「全部策略」下存在：选中某条策略之后，
  * 首屏是它的收益概览，计划卡、测试收益、模拟盘、进化各占一页。 */
-const rightTab = ref<'board' | 'overview' | 'plans' | 'backtest' | 'paper' | 'evolution' | 'docs'>('board')
+const rightTab = ref<'board' | 'overview' | 'plans' | 'fills' | 'backtest' | 'paper' | 'evolution' | 'docs'>('board')
 const rightTags = computed(() =>
   active.value
     ? ([
         { key: 'overview', label: '收益概览' },
         { key: 'plans', label: '计划卡' },
+        { key: 'fills', label: '成交' },
         { key: 'backtest', label: '测试收益' },
         { key: 'paper', label: '模拟盘' },
         { key: 'evolution', label: '自进化' },
@@ -65,9 +66,26 @@ const rightTags = computed(() =>
     : ([
         { key: 'board', label: '策略列表' },
         { key: 'plans', label: '计划卡' },
+        { key: 'fills', label: '成交' },
         { key: 'docs', label: '知识库' },
       ] as const),
 )
+
+/** 「全部」视角下的合并成交流水；单策略走 detail.paper.trades */
+const allFills = ref<Array<{
+  id?: string
+  code: string
+  name: string
+  side: string
+  trade_date: string
+  trade_time?: string
+  price: number
+  shares: number
+  amount: number
+  pnl?: number | null
+  note?: string
+  strategy?: string
+}>>([])
 const planFilter = ref<'ALL' | 'ENTRY' | 'ADD'>('ALL')
 
 /* 新建 / 编辑自定义策略走全站同一个编辑器（因子权重 · 条件 · 排序），
@@ -419,13 +437,33 @@ async function loadDetail(id: string) {
 }
 
 watch(activeId, (id) => {
-  // 知识库 / 计划卡在「全部」与「单策略」都有，切左栏时不要把人踢走
+  // 知识库 / 计划卡 / 成交在「全部」与「单策略」都有，切左栏时不要把人踢走
   if (!id) {
-    if (rightTab.value !== 'docs' && rightTab.value !== 'plans') rightTab.value = 'board'
+    if (!['docs', 'plans', 'fills'].includes(rightTab.value)) rightTab.value = 'board'
   } else if (rightTab.value === 'board') {
     rightTab.value = 'overview'
   }
   loadDetail(id)
+})
+
+watch(rightTab, async (tab) => {
+  if (tab !== 'fills' || activeId.value) return
+  try {
+    const got = await api.trades()
+    allFills.value = got.items
+  } catch {
+    allFills.value = []
+  }
+})
+
+const paperTrades = computed(() => {
+  const rows = detail.value?.paper?.trades ?? []
+  return [...rows].reverse()
+})
+
+const executionDays = computed(() => {
+  const rows = detail.value?.paper?.execution ?? []
+  return [...rows].reverse()
 })
 
 // ------------------------------------------------------------------ 展示
@@ -711,8 +749,8 @@ function applyRouteQuery() {
   const tab = typeof route.query.tab === 'string' ? route.query.tab : ''
   if (strategy) activeId.value = strategy
   const allowed = activeId.value
-    ? ['overview', 'plans', 'backtest', 'paper', 'evolution', 'docs']
-    : ['board', 'plans', 'docs']
+    ? ['overview', 'plans', 'fills', 'backtest', 'paper', 'evolution', 'docs']
+    : ['board', 'plans', 'fills', 'docs']
   if (allowed.includes(tab)) {
     rightTab.value = tab as typeof rightTab.value
   }
@@ -1202,6 +1240,181 @@ onBeforeUnmount(stopPoll)
               </div>
 
               <template v-if="active">
+                <div v-if="rightTab === 'fills'" class="dt-body fills-pane">
+                  <template v-if="active">
+                    <template v-if="detail && detail.id === active.id && detail.paper">
+                      <div class="dt-strip">
+                        <div>
+                          <span class="k">成交笔数</span>
+                          <b class="num">{{ detail.paper.statistics.trade_count }}</b>
+                        </div>
+                        <div>
+                          <span class="k">已了结</span>
+                          <b class="num">{{ detail.paper.statistics.closed_count }}</b>
+                        </div>
+                        <div>
+                          <span class="k">胜率</span>
+                          <b class="num">{{ detail.paper.statistics.win_rate }}%</b>
+                        </div>
+                        <div>
+                          <span class="k">已实现盈亏</span>
+                          <b class="num" :class="toneOf(detail.paper.statistics.realized_pnl)">
+                            {{ fmtMoney(detail.paper.statistics.realized_pnl) }}
+                          </b>
+                        </div>
+                      </div>
+
+                      <section v-if="executionDays.length" class="fill-block">
+                        <div class="block-title">
+                          计划卡撮合
+                          <span class="muted">挂单次日开盘对照：成了还是被 gap / 一字板挡掉</span>
+                        </div>
+                        <div v-for="day in executionDays" :key="day.date" class="exec-day">
+                          <div class="exec-head">
+                            <b class="num">{{ day.date }}</b>
+                            <span class="muted">
+                              成交 {{ day.filled_count }}/{{ day.order_count }}
+                              <template v-if="day.fill_rate != null"> · {{ day.fill_rate }}%</template>
+                              <template v-if="day.avg_adverse_bps != null">
+                                · 滑点 {{ day.avg_adverse_bps }}bp
+                              </template>
+                            </span>
+                          </div>
+                          <table v-if="day.rows?.length" class="dtable">
+                            <thead>
+                              <tr>
+                                <th>标的</th>
+                                <th>动作</th>
+                                <th>状态</th>
+                                <th class="ta-r">计划价</th>
+                                <th class="ta-r">成交价</th>
+                                <th class="ta-r">股数</th>
+                                <th>说明</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <tr v-for="(r, i) in day.rows" :key="`${day.date}-${r.code}-${i}`">
+                                <td>
+                                  <button class="linkish" type="button" @click="openStock(r.code)">
+                                    {{ r.name }}
+                                    <span class="num muted"> {{ r.code }}</span>
+                                  </button>
+                                </td>
+                                <td>{{ r.kind_label }}</td>
+                                <td>
+                                  <span class="pill" :class="r.status === '成交' ? 'triggered' : 'holding'">
+                                    {{ r.status }}
+                                  </span>
+                                </td>
+                                <td class="ta-r num">{{ r.plan_price ?? '—' }}</td>
+                                <td class="ta-r num">{{ r.fill_price ?? '—' }}</td>
+                                <td class="ta-r num">{{ r.shares || '—' }}</td>
+                                <td class="muted">
+                                  {{ r.reason || (r.adverse_bps != null ? `滑点 ${r.adverse_bps}bp` : '') }}
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+                          <div v-else-if="day.skips?.length" class="skip-list">
+                            <div v-for="(s, i) in day.skips" :key="i" class="muted">
+                              {{ s.code }} · {{ s.bucket || '跳过' }} · {{ s.reason }}
+                            </div>
+                          </div>
+                        </div>
+                      </section>
+
+                      <section class="fill-block">
+                        <div class="block-title">
+                          成交流水
+                          <span class="muted">模拟盘买卖记账</span>
+                        </div>
+                        <table v-if="paperTrades.length" class="dtable">
+                          <thead>
+                            <tr>
+                              <th class="ta-r">日期</th>
+                              <th>标的</th>
+                              <th>方向</th>
+                              <th class="ta-r">价格</th>
+                              <th class="ta-r">股数</th>
+                              <th class="ta-r">盈亏</th>
+                              <th>原因</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <tr v-for="t in paperTrades" :key="t.id">
+                              <td class="ta-r num">{{ t.date.slice(5) }}</td>
+                              <td>
+                                <button class="linkish" type="button" @click="openStock(t.code)">
+                                  {{ t.name }}
+                                  <span class="num muted"> {{ t.code }}</span>
+                                </button>
+                              </td>
+                              <td>
+                                <span class="pill" :class="t.side === 'BUY' ? 'triggered' : 'holding'">
+                                  {{ t.side === 'BUY' ? '买入' : '卖出' }}
+                                </span>
+                              </td>
+                              <td class="ta-r num">{{ t.price }}</td>
+                              <td class="ta-r num">{{ t.shares }}</td>
+                              <td class="ta-r num" :class="t.pnl == null ? '' : toneOf(t.pnl)">
+                                {{ t.pnl == null ? '—' : fmtMoney(t.pnl) }}
+                              </td>
+                              <td class="muted">{{ t.reason }}</td>
+                            </tr>
+                          </tbody>
+                        </table>
+                        <div v-else class="empty sm">还没有成交。推进模拟盘后，计划卡撮合结果会出现在这里。</div>
+                      </section>
+                    </template>
+                    <div v-else class="empty">正在加载…</div>
+                  </template>
+
+                  <template v-else>
+                    <div class="block-title">
+                      全策略成交流水
+                      <span class="muted">点左侧某条策略可看计划卡撮合对照</span>
+                    </div>
+                    <table v-if="allFills.length" class="dtable">
+                      <thead>
+                        <tr>
+                          <th class="ta-r">日期</th>
+                          <th>标的</th>
+                          <th>方向</th>
+                          <th class="ta-r">价格</th>
+                          <th class="ta-r">股数</th>
+                          <th class="ta-r">盈亏</th>
+                          <th>策略</th>
+                          <th>备注</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="(t, i) in allFills" :key="t.id || i">
+                          <td class="ta-r num">{{ t.trade_date.slice(5) }}</td>
+                          <td>
+                            <button class="linkish" type="button" @click="openStock(t.code)">
+                              {{ t.name }}
+                              <span class="num muted"> {{ t.code }}</span>
+                            </button>
+                          </td>
+                          <td>
+                            <span class="pill" :class="t.side === 'BUY' ? 'triggered' : 'holding'">
+                              {{ t.side === 'BUY' ? '买入' : '卖出' }}
+                            </span>
+                          </td>
+                          <td class="ta-r num">{{ t.price }}</td>
+                          <td class="ta-r num">{{ t.shares }}</td>
+                          <td class="ta-r num" :class="t.pnl == null ? '' : toneOf(t.pnl)">
+                            {{ t.pnl == null ? '—' : fmtMoney(t.pnl) }}
+                          </td>
+                          <td>{{ t.strategy || '—' }}</td>
+                          <td class="muted">{{ t.note || '' }}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                    <div v-else class="empty sm">还没有成交记录</div>
+                  </template>
+                </div>
+
                 <div v-if="rightTab === 'backtest'">
                   <template v-if="detail && detail.id === active?.id">
                   <div v-if="detail.backtest?.available" class="dt-body">
@@ -1487,41 +1700,10 @@ onBeforeUnmount(stopPoll)
                       </div>
                     </section>
 
-                    <section v-if="detail.paper.trades.length">
-                      <div class="block-title">成交记录</div>
-                      <table class="dtable">
-                        <thead>
-                          <tr>
-                            <th class="ta-r">日期</th>
-                            <th>标的</th>
-                            <th>方向</th>
-                            <th class="ta-r">价格</th>
-                            <th class="ta-r">股数</th>
-                            <th class="ta-r">盈亏</th>
-                            <th>原因</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          <tr v-for="t in [...detail.paper.trades].reverse()" :key="t.id">
-                            <td class="ta-r num">{{ t.date.slice(5) }}</td>
-                            <td>{{ t.name }}<span class="num muted"> {{ t.code }}</span></td>
-                            <td>
-                              <span class="pill" :class="t.side === 'BUY' ? 'triggered' : 'holding'">
-                                {{ t.side === 'BUY' ? '买入' : '卖出' }}
-                              </span>
-                            </td>
-                            <td class="ta-r num">{{ t.price }}</td>
-                            <td class="ta-r num">{{ t.shares }}</td>
-                            <td class="ta-r num" :class="t.pnl == null ? '' : toneOf(t.pnl)">
-                              {{ t.pnl == null ? '—' : fmtMoney(t.pnl) }}
-                            </td>
-                            <td class="muted">{{ t.reason }}</td>
-                          </tr>
-                        </tbody>
-                      </table>
-                    </section>
-
                     <div class="dt-foot">
+                      <el-button size="small" type="primary" plain @click="rightTab = 'fills'">
+                        查看成交（{{ detail.paper.trades.length }} 笔）
+                      </el-button>
                       <el-button size="small" @click="resetPaper(detail.id)">清空这条策略的模拟盘</el-button>
                     </div>
                   </div>
@@ -2385,6 +2567,57 @@ onBeforeUnmount(stopPoll)
 
 .docs-pane {
   min-height: 480px;
+}
+
+.fills-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.fill-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.exec-day {
+  border: 1px solid var(--af-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--af-surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.exec-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.skip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.linkish {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.linkish:hover {
+  color: var(--af-brand);
 }
 
 .empty {

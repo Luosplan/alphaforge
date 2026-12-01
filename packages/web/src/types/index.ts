@@ -958,6 +958,31 @@ export interface LabPosition {
   hold_days: number
 }
 
+/** 计划卡次日撮合对照（账户 execution 里的一日） */
+export interface LabExecutionRow {
+  code: string
+  name: string
+  kind: string
+  kind_label: string
+  plan_price: number | null
+  fill_price: number | null
+  shares: number
+  adverse_bps: number | null
+  status: '成交' | '未成交' | string
+  reason: string
+}
+
+export interface LabExecutionDay {
+  date: string
+  order_count: number
+  filled_count: number
+  fill_rate: number | null
+  avg_adverse_bps: number | null
+  rows?: LabExecutionRow[]
+  missed?: LabExecutionRow[]
+  skips?: Array<{ code: string; bucket?: string; reason: string }>
+}
+
 /** 模拟盘账户摘要 */
 export interface LabPaper {
   id: string
@@ -990,6 +1015,8 @@ export interface LabPaper {
   plans: LabPlanCard[]
   equity: Array<{ date: string; value: number }>
   trades: LabTrade[]
+  /** 计划卡撮合流水：成了哪些、被 gap/一字板挡了哪些 */
+  execution?: LabExecutionDay[]
   log: string[]
 }
 
