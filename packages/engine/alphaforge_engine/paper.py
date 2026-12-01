@@ -507,6 +507,8 @@ def _advance(engine, feed: _Feed, account: dict, prof: dict, date_s: str,
                 break
             shares -= 100
         if shares < 100:
+            # 以前直接 continue：页面上看着有买单，现金却纹丝不动，像坏了。
+            skip(code, "现金或单票仓位不够一手，建仓不执行", "现金不够")
             continue
         amount = shares * o
         fee = trade_fee(amount, "BUY", prof)

@@ -488,6 +488,28 @@ export interface Performance {
   calmar: number
 }
 
+export interface PortfolioMeta {
+  trade_date: string | null
+  live: boolean
+  live_as_of: string | null
+  paper_stale: boolean
+  stale_accounts: string[]
+}
+
+export interface PortfolioAccountBrief {
+  id: string
+  name: string
+  last_run: string | null
+  is_stale: boolean
+  nav: number
+  cash: number
+  market_value: number
+  pnl: number
+  pnl_pct: number
+  positions: number
+  orders: number
+}
+
 export interface PortfolioResponse {
   summary: AccountSummary
   holdings: Holding[]
@@ -495,6 +517,8 @@ export interface PortfolioResponse {
   industry_alloc: Array<{ name: string; value: number; weight: number }>
   equity_curve: Array<{ date: string; value: number }>
   performance: Performance
+  accounts?: PortfolioAccountBrief[]
+  meta?: PortfolioMeta
 }
 
 export interface EquityResponse {
@@ -717,6 +741,7 @@ export interface OverviewData {
   holdings: Holding[]
   alerts: Array<{ level: string; title: string; detail: string }>
   trade_date: string
+  meta?: PortfolioMeta
 }
 
 export interface RiskCheckResult {

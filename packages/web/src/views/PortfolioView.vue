@@ -1,8 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import { api } from '@/api'
+import { useLiveQuotes } from '@/composables/useLiveQuotes'
 import { useAppStore } from '@/stores/app'
-import type { EquityResponse, LabOverview, PortfolioResponse, Trade, TradeStats } from '@/types'
+import type {
+  EquityResponse,
+  Holding,
+  LabOverview,
+  PortfolioResponse,
+  Trade,
+  TradeStats,
+} from '@/types'
 import { fmtAmount, fmtNum, fmtPct, toneOf } from '@/utils/format'
 import EquityChart from '@/components/EquityChart.vue'
 import MetricCard from '@/components/MetricCard.vue'
@@ -18,6 +27,9 @@ const stats = ref<TradeStats | null>(null)
 const lab = ref<LabOverview | null>(null)
 const range = ref(90)
 const loading = ref(true)
+const ticking = ref(false)
+const liveCodes = ref<string[]>([])
+const live = useLiveQuotes(liveCodes)
 
 /* 行业色板：与主色同族，避开红绿以免与涨跌语义撞车 */
 const palette = ['#1a56db', '#4b7ce8', '#0e8f9e', '#b0700a', '#2f6fb5', '#8a94a6', '#5b8def', '#9a3412']
@@ -36,8 +48,70 @@ const donut = computed(() => {
 })
 
 const perf = computed(() => data.value?.performance)
-const summary = computed(() => data.value?.summary)
 const pending = computed(() => data.value?.pending ?? [])
+const paperStale = computed(() => Boolean(data.value?.meta?.paper_stale))
+const liveTag = computed(() =>
+  live.isLive.value ? `实时 ${(live.asOf.value || data.value?.meta?.live_as_of || '').slice(11, 16)}` : '',
+)
+
+/** 用盘中报价盖持仓现价，并重算市值 / 盈亏 / 权重；现金不动。 */
+const holdings = computed<Holding[]>(() => {
+  const rows = data.value?.holdings ?? []
+  const cash = data.value?.summary.cash ?? 0
+  const marked = rows.map((row) => {
+    const q = live.items.value[row.code]
+    if (!q?.live || !(Number(q.price) > 0)) return { ...row }
+    const price = Number(q.price)
+    const prevClose = Number(q.prev_close || 0)
+    const prev = prevClose > 0
+      ? prevClose
+      : (row.change_pct ? row.price / (1 + row.change_pct / 100) : row.price)
+    const market_value = price * row.shares
+    const pnl = (price - row.cost) * row.shares
+    const day_pnl = (price - (row.open_date && data.value?.meta?.trade_date === row.open_date
+      ? row.cost
+      : prev)) * row.shares
+    return {
+      ...row,
+      price,
+      change_pct: prev ? (price / prev - 1) * 100 : row.change_pct,
+      market_value,
+      pnl,
+      pnl_pct: row.cost ? (price / row.cost - 1) * 100 : 0,
+      day_pnl,
+      dist_stop_pct: row.stop ? (price / row.stop - 1) * 100 : row.dist_stop_pct,
+    }
+  })
+  const mv = marked.reduce((s, r) => s + r.market_value, 0)
+  const nav = mv + cash
+  return marked
+    .map((r) => ({ ...r, weight: nav ? (r.market_value / nav) * 100 : 0 }))
+    .sort((a, b) => b.market_value - a.market_value)
+})
+
+const summary = computed(() => {
+  const base = data.value?.summary
+  if (!base) return null
+  const cash = base.cash
+  const market_value = holdings.value.reduce((s, r) => s + r.market_value, 0)
+  const nav = market_value + cash
+  const day_pnl = holdings.value.reduce((s, r) => s + r.day_pnl, 0)
+  // 本金不变；用服务端首次净值与累计盈亏反推，避免前端盯市改掉 total_pnl 口径
+  const capital = base.nav - base.total_pnl
+  const total_pnl = nav - capital
+  return {
+    ...base,
+    nav,
+    market_value,
+    position_ratio: nav ? (market_value / nav) * 100 : 0,
+    day_pnl,
+    day_pnl_pct: nav - day_pnl ? (day_pnl / (nav - day_pnl)) * 100 : 0,
+    total_pnl,
+    total_pnl_pct: capital ? (total_pnl / capital) * 100 : base.total_pnl_pct,
+    holdings_count: holdings.value.length,
+  }
+})
+
 /* 模拟盘从 11-24 才开始记账，两个点的曲线折算年化会得到 -34%、卡玛 -102 这种
  * 噪声。样本不够时宁可说「不足」，也不把噪声当成业绩摆出来。 */
 const perfReady = computed(() => (equity.value?.curve.length ?? 0) >= 20)
@@ -46,22 +120,37 @@ const backtested = computed(
   () => (lab.value?.strategies ?? []).filter((s) => s.backtest?.available).length,
 )
 
-async function load() {
-  loading.value = true
+let refreshTimer: number | undefined
+
+async function load(silent = false) {
+  if (!silent) loading.value = true
   try {
     const [pf, eq, tr] = await Promise.all([api.portfolio(), api.equity(range.value), api.trades()])
     data.value = pf
     equity.value = eq
     trades.value = tr.items
     stats.value = tr.stats
-    // 实验室那一份单独拉：它挂了不该让整个持仓页变空白
+    liveCodes.value = (pf.holdings ?? []).map((h) => h.code)
     try {
       lab.value = await api.labOverview()
     } catch {
       lab.value = null
     }
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
+  }
+}
+
+async function catchUp() {
+  ticking.value = true
+  try {
+    await api.labTick()
+    ElMessage.success('模拟盘已推进到最新交易日')
+    await load(true)
+  } catch (e: any) {
+    ElMessage.error(e?.message || '推进失败')
+  } finally {
+    ticking.value = false
   }
 }
 
@@ -70,18 +159,52 @@ async function changeRange(days: number) {
   equity.value = await api.equity(days)
 }
 
-onMounted(load)
+function armRefresh() {
+  if (refreshTimer) window.clearInterval(refreshTimer)
+  // 账本本身按日推进；盘中只需要周期性重拉 snapshot 合并结果，实时价另走 useLiveQuotes。
+  refreshTimer = window.setInterval(() => void load(true), 60_000)
+}
+
+onMounted(() => {
+  void load()
+  armRefresh()
+})
+
+onBeforeUnmount(() => {
+  if (refreshTimer) window.clearInterval(refreshTimer)
+})
+
+watch(
+  () => live.isLive.value,
+  (on) => {
+    if (on) void load(true)
+  },
+)
 </script>
 
 <template>
   <div class="portfolio" v-loading="loading">
     <template v-if="data && summary && perf">
+      <div v-if="paperStale" class="stale-banner">
+        <div class="stale-text">
+          <b>模拟盘未推到最新交易日</b>
+          <span>
+            挂单不会扣现金、也不会进持仓。当前停在
+            {{ data.meta?.stale_accounts?.[0]?.split('@')[1] || '旧日' }}，
+            库内交易日 {{ data.meta?.trade_date || '—' }}。
+          </span>
+        </div>
+        <el-button type="primary" size="small" :loading="ticking" @click="catchUp">
+          一键推进
+        </el-button>
+      </div>
+
       <section class="strip">
         <MetricCard
           label="账户净值"
           :value="`¥${fmtNum(summary.nav, 0)}`"
           :delta="`持仓 ${fmtAmount(summary.market_value)} · 现金 ${fmtAmount(summary.cash)}`"
-          hint="持仓市值 + 可用现金"
+          :hint="liveTag ? `持仓市值 + 可用现金 · ${liveTag}` : '持仓市值 + 可用现金'"
         />
         <MetricCard
           label="今日盈亏"
@@ -204,19 +327,20 @@ onMounted(load)
         <div class="panel-head">
           <div class="panel-title">
             持仓明细
+            <span v-if="liveTag" class="panel-sub">{{ liveTag }}</span>
           </div>
-          <span class="chip">{{ data.holdings.length }} 只</span>
+          <span class="chip">{{ holdings.length }} 只</span>
         </div>
 
         <div v-if="pending.length" class="pending">
-          <span class="pending-label">待明日开盘成交</span>
+          <span class="pending-label">待推进后开盘成交（此刻不扣钱）</span>
           <span v-for="p in pending" :key="`${p.strategy}-${p.code}`" class="chip brand">
             {{ p.name }} · {{ p.kind_label }}{{ p.shares ? ` ${p.shares} 股` : '' }} · {{ p.strategy }}
           </span>
         </div>
 
         <div class="table-wrap">
-          <el-table :data="data.holdings" size="small" style="width: 100%" :border="false">
+          <el-table :data="holdings" size="small" style="width: 100%" :border="false">
             <el-table-column label="标的" :min-width="store.isMobile ? 104 : 150" fixed>
               <template #default="{ row }">
                 <div class="cell-ident">
@@ -336,6 +460,30 @@ onMounted(load)
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.stale-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--af-warn, #b0700a) 12%, var(--af-surface));
+  border: 1px solid color-mix(in srgb, var(--af-warn, #b0700a) 28%, var(--af-border));
+}
+
+.stale-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+  color: var(--af-ink-2);
+}
+
+.stale-text b {
+  font-size: 13px;
+  color: var(--af-ink);
 }
 
 .row-2 {

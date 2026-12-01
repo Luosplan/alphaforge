@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import datetime as dt
+
 from alphaforge_core.constants import BOARD_META, RISK_LIMITS, RiskLevel, board_allowed, trade_fee
 from alphaforge_core.metrics import summarize
 from alphaforge_core.universe import board_key
@@ -22,15 +24,30 @@ def build_live_portfolio(engine: MarketEngine, accounts: dict[str, dict]) -> dic
     自己账户的比例，加起来才对得上这张总表。
     """
     today = engine.trade_date.isoformat() if engine.trade_date else ""
+    calendar_today = dt.date.today().isoformat()
     cash = 0.0
     capital = 0.0
     merged: dict[str, dict] = {}
     pending: list[dict] = []
+    stale_runs: list[str] = []
+
+    held_codes: list[str] = []
+    for account in accounts.values():
+        for pos in account.get("positions") or []:
+            if int(pos.get("shares") or 0) > 0:
+                held_codes.append(pos["code"])
+    # 盘中优先用 snapshot 盯市：日线收盘价隔夜不变，持仓页会一整天挂昨天的价。
+    snaps = engine.repo.snapshot_quotes(list(dict.fromkeys(held_codes)))
+    live_as_of = ""
+    live_count = 0
 
     for account in accounts.values():
         cash += float(account.get("cash") or 0.0)
         capital += float(account.get("capital") or 0.0)
         label = account.get("name") or account.get("id") or ""
+        last = account.get("last_run") or ""
+        if last and today and last != today:
+            stale_runs.append(f"{label}@{last}")
         # 挂单还没成交的委托：持仓页要能看见「计划卡说要买、但钱还没花出去」这一段，
         # 否则今天挂的卡明天才成交，页面上一整天都像没反应。
         for order in account.get("orders") or []:
@@ -49,6 +66,16 @@ def build_live_portfolio(engine: MarketEngine, accounts: dict[str, dict]) -> dic
             bars = engine.bars(pos["code"], limit=2)
             price = float(bars[-1]["close"])
             prev = float(bars[-2]["close"]) if len(bars) > 1 else price
+            snap = snaps.get(pos["code"])
+            if snap and float(snap.get("price") or 0) > 0:
+                ts = str(snap.get("ts") or "")
+                # 只认「今天」的快照，否则把上周五的盘中价当本周一现价。
+                if ts[:10] == calendar_today:
+                    price = float(snap["price"])
+                    prev = float(snap.get("prev_close") or prev) or prev
+                    live_count += 1
+                    if ts > live_as_of:
+                        live_as_of = ts
             cost = float(pos.get("cost") or 0.0)
             row = merged.get(pos["code"])
             if row is None:
@@ -59,6 +86,10 @@ def build_live_portfolio(engine: MarketEngine, accounts: dict[str, dict]) -> dic
                     "day_pnl": 0.0, "price": price, "prev": prev, "stop": 0.0,
                     "open_date": "", "strategies": [],
                 }
+            else:
+                # 合并多账户时统一用最新盯市价重算该行市值基底
+                row["price"] = price
+                row["prev"] = prev
             row["shares"] += shares
             row["cost_amount"] += cost * shares
             row["market_value"] += price * shares
@@ -84,7 +115,8 @@ def build_live_portfolio(engine: MarketEngine, accounts: dict[str, dict]) -> dic
             "code": r["code"], "name": r["name"], "industry": r["industry"],
             "strategy": " / ".join(r["strategies"]),
             "shares": r["shares"], "sellable": r["sellable"], "cost": round(cost, 3),
-            "price": price, "change_pct": round((price / prev - 1) * 100, 2) if prev else 0.0,
+            "price": round(price, 3),
+            "change_pct": round((price / prev - 1) * 100, 2) if prev else 0.0,
             "market_value": round(r["market_value"], 2),
             "pnl": round((price - cost) * r["shares"], 2),
             "pnl_pct": round((price / cost - 1) * 100, 2) if cost else 0.0,
@@ -131,28 +163,48 @@ def build_live_portfolio(engine: MarketEngine, accounts: dict[str, dict]) -> dic
         "equity_curve": curve,
         "performance": summarize([p["value"] for p in curve]),
         "accounts": [account_brief(engine, a) for a in accounts.values()],
+        # 前端用来决定要不要刷实时价、要不要提示「先推进模拟盘」
+        "meta": {
+            "trade_date": today or None,
+            "live": live_count > 0,
+            "live_as_of": live_as_of or None,
+            "paper_stale": bool(stale_runs),
+            "stale_accounts": stale_runs,
+        },
     }
 
 
 def account_brief(engine: MarketEngine, account: dict) -> dict:
     """单账户一行的现状，给页面标清这张总表由哪几本账合起来。"""
+    today = engine.trade_date.isoformat() if engine.trade_date else ""
     positions = [p for p in account.get("positions") or [] if int(p.get("shares") or 0) > 0]
-    market_value = sum(
-        float(engine.bars(p["code"], limit=1)[-1]["close"]) * int(p["shares"]) for p in positions
-    )
+    codes = [p["code"] for p in positions]
+    snaps = engine.repo.snapshot_quotes(codes)
+    calendar_today = dt.date.today().isoformat()
+    market_value = 0.0
+    for p in positions:
+        snap = snaps.get(p["code"])
+        if snap and float(snap.get("price") or 0) > 0 and str(snap.get("ts") or "")[:10] == calendar_today:
+            px = float(snap["price"])
+        else:
+            px = float(engine.bars(p["code"], limit=1)[-1]["close"])
+        market_value += px * int(p["shares"])
     cash = float(account.get("cash") or 0.0)
     nav = market_value + cash
     capital = float(account.get("capital") or 0.0)
+    last = account.get("last_run")
     return {
         "id": account.get("id"),
         "name": account.get("name") or account.get("id"),
-        "last_run": account.get("last_run"),
+        "last_run": last,
+        "is_stale": bool(last) and bool(today) and last != today,
         "nav": round(nav, 2),
         "cash": round(cash, 2),
         "market_value": round(market_value, 2),
         "pnl": round(nav - capital, 2),
         "pnl_pct": round((nav / capital - 1) * 100, 2) if capital else 0.0,
         "positions": len(positions),
+        "orders": len(account.get("orders") or []),
     }
 
 

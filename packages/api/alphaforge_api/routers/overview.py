@@ -65,6 +65,14 @@ def overview(request: Request, days: int = 90):
     flow = engine.sector_flow()
 
     alerts = []
+    meta = pf.get("meta") or {}
+    if meta.get("paper_stale"):
+        stale = "、".join(meta.get("stale_accounts") or []) or "部分策略"
+        alerts.append({
+            "level": "WARN",
+            "title": "模拟盘待推进",
+            "detail": f"{stale} 尚未推到 {as_of}。挂单不会扣钱入账，请到策略页点「推进模拟盘」。",
+        })
     if pf["holdings"]:
         top = max(pf["holdings"], key=lambda h: h["weight"])
         if top["weight"] > RISK_LIMITS["max_single_weight"] * 100:
@@ -80,11 +88,6 @@ def overview(request: Request, days: int = 90):
                 "title": "行业集中度超限",
                 "detail": f"{alloc['name']} 占比 {alloc['weight']:.1f}%，上限 {RISK_LIMITS['max_industry_weight'] * 100:.0f}%",
             })
-    alerts.append({
-        "level": "INFO",
-        "title": "明日操作",
-        "detail": f"买入 {len(buys)} · 卖出 {len(sells)} · 计划卡待成交 {len(pending_plans)}",
-    })
 
     ranked = sorted(plans, key=lambda p: float(p.get("confidence") or 0), reverse=True)
 
@@ -130,4 +133,5 @@ def overview(request: Request, days: int = 90):
         "holdings": pf["holdings"][:5],
         "alerts": alerts,
         "trade_date": as_of,
+        "meta": meta,
     })

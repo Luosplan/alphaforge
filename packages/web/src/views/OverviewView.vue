@@ -7,6 +7,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import { ArrowRight } from '@element-plus/icons-vue'
 import { api } from '@/api'
 import type {
@@ -15,12 +16,10 @@ import type {
   IndexQuote,
   OverviewData,
   PendingOrder,
-  PlanCard,
 } from '@/types'
 import { fmtAmount, fmtNum, fmtPct, toneOf } from '@/utils/format'
 import { useLiveQuotes } from '@/composables/useLiveQuotes'
 import { useAppStore } from '@/stores/app'
-import PlanCardItem from '@/components/PlanCardItem.vue'
 import MarketGauge from '@/components/MarketGauge.vue'
 import Sparkline from '@/components/Sparkline.vue'
 import WorldIndexMap from '@/components/WorldIndexMap.vue'
@@ -104,7 +103,10 @@ function armGlobalTimer() {
   globalTimer = window.setInterval(() => void loadGlobal(), 60_000)
 }
 
-onMounted(async () => {
+let overviewTimer: number | undefined
+
+async function loadOverview(silent = false) {
+  if (!silent) loading.value = true
   try {
     const [overview, indices] = await Promise.all([api.overview(), api.indices()])
     data.value = overview
@@ -115,16 +117,22 @@ onMounted(async () => {
     ]
     const codes = [
       ...ops.map((o) => o.code),
-      ...(overview.plans ?? []).map((p) => p.code),
+      ...(overview.holdings ?? []).map((h) => h.code),
     ]
-    liveCodes.value = [...new Set(codes)].slice(0, 12)
+    liveCodes.value = [...new Set(codes)].slice(0, 16)
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
   }
+}
+
+onMounted(() => {
+  void loadOverview()
+  overviewTimer = window.setInterval(() => void loadOverview(true), 60_000)
 })
 
 onBeforeUnmount(() => {
   if (globalTimer) window.clearInterval(globalTimer)
+  if (overviewTimer) window.clearInterval(overviewTimer)
 })
 
 const breadth = computed(() => {
@@ -134,24 +142,46 @@ const breadth = computed(() => {
   return { up: (m.up / total) * 100, down: (m.down / total) * 100, total }
 })
 
-const topPlans = computed(() => (data.value?.plans ?? []).slice(0, 4))
 const buys = computed(() => data.value?.tomorrow?.buys ?? [])
 const sells = computed(() => data.value?.tomorrow?.sells ?? [])
 const opsCount = computed(() => buys.value.length + sells.value.length)
+const paperStale = computed(() => Boolean(data.value?.meta?.paper_stale))
+const warnAlerts = computed(() =>
+  (data.value?.alerts ?? []).filter((a) => a.level !== 'INFO'),
+)
+
+const liveHoldings = computed(() =>
+  (data.value?.holdings ?? []).map((h) => {
+    const q = livePlans.value[h.code]
+    if (!q?.live || !(Number(q.price) > 0)) return h
+    const price = Number(q.price)
+    const prev = Number(q.prev_close || 0) || h.price
+    return {
+      ...h,
+      price,
+      change_pct: prev ? (price / prev - 1) * 100 : h.change_pct,
+      pnl_pct: h.cost ? (price / h.cost - 1) * 100 : h.pnl_pct,
+      pnl: h.cost ? (price - h.cost) * h.shares : h.pnl,
+    }
+  }),
+)
 
 const liveTag = computed(() =>
   live.isLive.value ? `实时 ${(live.asOf.value || '').slice(11, 16)}` : '',
 )
 
-function openPlan(plan: PlanCard) {
-  // 与策略页同源；带上 strategy 直接落到那条策略的计划卡
-  const query: Record<string, string> = { tab: 'plans' }
-  if (plan.strategy_id) query.strategy = plan.strategy_id
-  router.push({ name: 'lab', query })
-}
-
 function openOrder(order: PendingOrder) {
   router.push({ name: 'market', query: { code: order.code } })
+}
+
+async function catchUpPaper() {
+  try {
+    await api.labTick()
+    ElMessage.success('模拟盘已推进')
+    await loadOverview(true)
+  } catch (e: any) {
+    ElMessage.error(e?.message || '推进失败')
+  }
 }
 
 function sharesText(order: PendingOrder): string {
@@ -318,6 +348,7 @@ function openIndex(code: string) {
             <span class="panel-sub">
               基于 {{ data.trade_date }} 收盘 ·
               买入 {{ buys.length }} · 卖出 {{ sells.length }}
+              · 推进后才扣钱入账
             </span>
           </div>
           <el-button text size="small" @click="router.push({ name: 'lab', query: { tab: 'plans' } })">
@@ -325,6 +356,14 @@ function openIndex(code: string) {
           </el-button>
         </div>
         <div class="panel-body">
+          <div v-if="paperStale" class="stale-banner">
+            <div class="stale-text">
+              <b>模拟盘待推进</b>
+              <span>挂单此刻不会变成持仓。点推进后，才会按开盘价撮合、扣现金。</span>
+            </div>
+            <el-button type="primary" size="small" @click="catchUpPaper">一键推进</el-button>
+          </div>
+
           <div v-if="opsCount" class="ops-grid">
             <div class="ops-col">
               <div class="ops-head buy">
@@ -383,23 +422,6 @@ function openIndex(code: string) {
           </div>
           <div v-else class="ops-blank">
             暂无次日开盘委托。策略页推进模拟盘后，挂出会出现在这里。
-          </div>
-
-          <div v-if="topPlans.length" class="plan-preview">
-            <div class="plan-preview-head">
-              <span class="plan-preview-title">计划卡摘录</span>
-              <span class="muted">{{ data.plan_stats.pending }} 待成交 / {{ data.plan_stats.triggered }} 已进区间</span>
-            </div>
-            <div class="plan-grid">
-              <PlanCardItem
-                v-for="p in topPlans"
-                :key="p.plan_id"
-                :plan="p"
-                :live="livePlans[p.code]"
-                compact
-                @open="openPlan"
-              />
-            </div>
           </div>
         </div>
       </section>
@@ -465,7 +487,10 @@ function openIndex(code: string) {
 
         <section class="panel">
           <div class="panel-head">
-            <div class="panel-title">持仓速览</div>
+            <div class="panel-title">
+              持仓速览
+              <span v-if="liveTag" class="panel-sub">{{ liveTag }}</span>
+            </div>
             <el-button text size="small" @click="router.push('/portfolio')">
               详情 <el-icon><ArrowRight /></el-icon>
             </el-button>
@@ -479,7 +504,7 @@ function openIndex(code: string) {
               <span class="hide-mobile">权重</span>
             </div>
             <div
-              v-for="h in data.holdings"
+              v-for="h in liveHoldings"
               :key="h.code"
               class="hold-row"
               @click="router.push({ name: 'market', query: { code: h.code } })"
@@ -493,18 +518,17 @@ function openIndex(code: string) {
               <span class="num hv" :class="toneOf(h.pnl)">{{ fmtPct(h.pnl_pct) }}</span>
               <span class="num hv hide-mobile hp">{{ h.weight.toFixed(1) }}%</span>
             </div>
-            <div v-if="!data.holdings.length" class="ops-empty">暂无持仓</div>
+            <div v-if="!liveHoldings.length" class="ops-empty">暂无持仓</div>
           </div>
         </section>
       </div>
 
-      <section class="panel section-gap">
+      <section v-if="warnAlerts.length" class="panel section-gap">
         <div class="panel-head">
-          <div class="panel-title">风控提示</div>
-          <span class="chip warn">事前校验</span>
+          <div class="panel-title">需要处理</div>
         </div>
         <div class="panel-body alert-list">
-          <div v-for="(a, i) in data.alerts" :key="i" class="alert" :class="a.level.toLowerCase()">
+          <div v-for="(a, i) in warnAlerts" :key="i" class="alert" :class="a.level.toLowerCase()">
             <span class="alert-dot" />
             <div class="alert-text">
               <div class="alert-title">{{ a.title }}</div>
@@ -1067,12 +1091,33 @@ function openIndex(code: string) {
   font-size: 12.5px;
   color: var(--af-ink-3);
   text-align: center;
-}
-
-.ops-blank {
   border: 1px dashed var(--af-border);
   border-radius: 8px;
   background: var(--af-surface-2);
+}
+
+.stale-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--af-warn, #b0700a) 12%, var(--af-surface));
+  border: 1px solid color-mix(in srgb, var(--af-warn, #b0700a) 28%, var(--af-border));
+}
+
+.stale-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+  color: var(--af-ink-2);
+}
+
+.stale-text b {
+  color: var(--af-ink);
 }
 
 .plan-preview {
