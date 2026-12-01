@@ -1171,6 +1171,8 @@ def run_backtest(engine, spec: dict | None = None, panel: Panel | None = None,
     # 分档不参与撮合的价格计算，只在这里决定「今天这几档各拿几只」，
     # 与 `selector.execute()` 共用 `tier_of`，两边不能各算一套。
     cfg["board_tiers"] = spec.get("board_tiers") or []
+    # 龙头跌停逃生：策略性质，缺省关；一进二声明 True。
+    cfg["leader_escape"] = bool(spec.get("leader_escape", False))
     for key, value in (params or {}).items():
         if value is not None:
             cfg[key] = value
@@ -1418,6 +1420,7 @@ def run_backtest(engine, spec: dict | None = None, panel: Panel | None = None,
                 "tp2": fill + cfg["tp2_atr"] * atr,
                 "tp1_done": False, "last": fill, "atr": atr,
                 "peak": fill,
+                "leader": bool(cfg.get("leader_escape")),
             }
             seq += 1
             turnover_amount += amount
@@ -1430,14 +1433,22 @@ def run_backtest(engine, spec: dict | None = None, panel: Panel | None = None,
             })
         pending = carry
 
-        # ---- 2. 开盘：时间止损（按开盘价走）
+        # ---- 2. 开盘：龙头跌停逃生 → 时间止损
         for ci in list(positions):
             pos = positions[ci]
             p = panel.bar[d][ci]
             if p < 0:
                 continue
+            bars = panel.bars[ci]
+            if pos.get("escape") and _can_sell(bars, p, panel.limit[ci]):
+                cash, rec = _sell(panel, ci, pos, d, bars["o"][p], prof, cash,
+                                  "龙头跌停后逃生", seq)
+                seq += 1
+                turnover_amount += rec["amount"]
+                trades.append(rec)
+                positions.pop(ci, None)
+                continue
             if d - pos["d0"] >= cfg["time_stop"]:
-                bars = panel.bars[ci]
                 if _can_sell(bars, p, panel.limit[ci]):
                     cash, rec = _sell(panel, ci, pos, d, bars["o"][p], prof,
                                       cash, "时间止损", seq)
@@ -1485,7 +1496,17 @@ def run_backtest(engine, spec: dict | None = None, panel: Panel | None = None,
                 pos["stop"] = lifted
                 pos["trailed"] = True
 
-            if lo <= pos["stop"] and _can_sell(bars, p, panel.limit[ci]):
+            if lo <= pos["stop"]:
+                # 龙头跌停日留命：一字卖不掉；开板后闷杀收跌停也不砍——
+                # 等次日开得出板再按开盘价跑。
+                is_leader = pos.get("leader", bool(cfg.get("leader_escape")))
+                if (cfg.get("leader_escape") and is_leader
+                        and (_is_limit_down_close(bars, p, panel.limit[ci])
+                             or not _can_sell(bars, p, panel.limit[ci]))):
+                    pos["escape"] = True
+                    continue
+                if not _can_sell(bars, p, panel.limit[ci]):
+                    continue
                 fill = min(pos["stop"], o) if o < pos["stop"] else pos["stop"]
                 # 三类离场的盈亏含义完全不同，混在一起会误判胜率与盈亏比：
                 # 「移动止盈」是赚着走的，即使 trail 抬得不够高、最终只卖在
@@ -1744,6 +1765,16 @@ def _huddle_ok(panel: Panel, ci: int, d: int) -> bool:
 def _can_sell(bars: dict, p: int, limit: float) -> bool:
     """开盘一字跌停卖不掉。"""
     return _gap(bars, p) > -(limit - 0.002)
+
+
+def _is_limit_down_close(bars: dict, p: int, limit: float) -> bool:
+    """收盘是否贴跌停。龙头「闷杀收跌停」当天不砍，留次日逃生。"""
+    if p <= 0:
+        return False
+    prev = bars["c"][p - 1]
+    if prev <= 0:
+        return False
+    return bars["c"][p] / prev - 1 <= -(limit - 0.002)
 
 
 def _market_value(positions: dict, panel: Panel, d: int) -> float:

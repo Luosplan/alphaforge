@@ -121,6 +121,8 @@ def empty_account(strategy_id: str, name: str, spec: dict,
     # 弱市要不要再要求行业抱团。缺省 True（板块联动型策略的口径），
     # 波段显式声明 False——它靠个股动量，不靠题材。
     base["weak_huddle"] = bool(spec.get("weak_huddle", True))
+    # 龙头跌停逃生：一进二专属纪律，不进基因组。
+    base["leader_escape"] = bool(spec.get("leader_escape", False))
     for key in PARAM_KEYS:
         value = spec.get(key)
         if value is not None:
@@ -272,10 +274,13 @@ def _advance(engine, feed: _Feed, account: dict, prof: dict, date_s: str,
     for key, default in (("weak_participate", False), ("gap_gate", True),
                          ("gap_band", None), ("need_limit_close", False),
                          ("limit_close_frac", 1.0), ("allow_add", True),
-                         ("weak_huddle", True)):
+                         ("weak_huddle", True), ("leader_escape", False)):
         if key not in saved:
             value = spec_raw.get(key)
             params[key] = default if value is None else value
+    # 策略性质每次从 spec 同步：改代码后老账户也要立刻吃到新纪律。
+    if "leader_escape" in spec_raw:
+        params["leader_escape"] = bool(spec_raw["leader_escape"])
     positions = [dict(p) for p in account.get("positions") or []]
     trades = list(account.get("trades") or [])
     cash = float(account.get("cash") or 0.0)
@@ -324,17 +329,29 @@ def _advance(engine, feed: _Feed, account: dict, prof: dict, date_s: str,
         if not bar:
             continue                                   # 停牌：什么都不做
         o, hi, lo = float(bar["open"]), float(bar["high"]), float(bar["low"])
+        close = float(bar["close"])
         prev_close = float(prev["close"]) if prev else o
+        lim = price_limit(pos["code"], bool(engine.symbol(pos["code"]).get("is_st")))
         # 一字跌停：全天只有一个价，卖不掉
-        stuck_down = prev_close > 0 and o <= prev_close * 0.9001 and hi <= o * 1.001
+        stuck_down = (prev_close > 0 and o <= prev_close * (1 - lim + 0.0001)
+                      and hi <= o * 1.001)
+        limit_down_close = (prev_close > 0
+                            and (close / prev_close - 1) <= -(lim - 0.002))
         if o > 0:
-            pos["last"] = float(bar["close"])
+            pos["last"] = close
+
+        # 龙头多条命：昨天跌停留下了，今天开得出板就按开盘价跑，不继续扛。
+        if pos.get("escape"):
+            if stuck_down:
+                continue
+            sell(pos, o, "龙头跌停后逃生", when=OPEN_TIME)
+            continue
 
         # 与回测同口径：峰值取收盘价、且用昨日收盘时的峰值算今天的触发价。
         # 用盘中最高价会让止损被一次瞬间冲高抬到天上，次日跳空穿透后按开盘价
         # 成交，比不设移动止盈还差（回测实测过，见 `backtest.DEFAULTS["trail_give"]`）。
         trail_from = float(pos.get("peak") or pos["cost"])
-        pos["peak"] = max(trail_from, float(bar["close"]))
+        pos["peak"] = max(trail_from, close)
         lifted = trail_price(float(pos["cost"]), trail_from,
                              float(pos.get("atr") or 0.0), float(pos["stop"]),
                              float(params.get("trail_atr") or 0.0),
@@ -343,7 +360,17 @@ def _advance(engine, feed: _Feed, account: dict, prof: dict, date_s: str,
             pos["stop"] = round(lifted, 3)
             pos["trailed"] = True
 
-        if lo <= pos["stop"] and not stuck_down:
+        if lo <= pos["stop"]:
+            # 龙头 + 跌停日：不砍。一字本来卖不掉；开板后闷杀收跌停也不砍——
+            # 龙头还有命，等次日开得出板再跑。跟风票照常止损。
+            is_leader = pos.get("leader", bool(params.get("leader_escape")))
+            if (bool(params.get("leader_escape")) and is_leader
+                    and (stuck_down or limit_down_close)):
+                pos["escape"] = True
+                log.append(f"{pos['code']} 龙头跌停留命，等次日逃生")
+                continue
+            if stuck_down:
+                continue
             fill = o if o < pos["stop"] else pos["stop"]
             if pos.get("trailed") and fill > pos["cost"]:
                 reason = "移动止盈"
@@ -366,7 +393,7 @@ def _advance(engine, feed: _Feed, account: dict, prof: dict, date_s: str,
                  when=OPEN_TIME if o >= pos["tp2"] else "")
             continue
         held = _held_days(engine, pos.get("open_date") or date_s, date_s)
-        if held >= int(params["time_stop"]):
+        if held >= int(params["time_stop"]) and not stuck_down:
             sell(pos, o, f"时间止损（持有 {held} 日）", when=OPEN_TIME)
 
     positions = [p for p in positions if p["shares"] > 0]
@@ -524,6 +551,8 @@ def _advance(engine, feed: _Feed, account: dict, prof: dict, date_s: str,
             "tp2": round(o + float(params["tp2_atr"]) * atr, 3),
             "tp1_done": False, "last": o,
             "atr": round(atr, 4), "peak": round(o, 4),
+            # 一进二整条策略就是冲龙头；开关开着就把仓位标成龙头，吃跌停逃生。
+            "leader": bool(params.get("leader_escape")),
         })
         held_codes.add(code)
         seq += 1

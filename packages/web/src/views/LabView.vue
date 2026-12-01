@@ -141,6 +141,9 @@ function tradeRules(row: LabStrategyRow | { spec: LabStrategyRow['spec'] } | nul
     out.push({ k: '弱市', v: formatSpecValue('weak_participate', s.weak_participate) })
   }
   if (s.allow_add != null) out.push({ k: '加仓', v: formatSpecValue('allow_add', s.allow_add) })
+  if (s.leader_escape != null) {
+    out.push({ k: '龙头', v: formatSpecValue('leader_escape', s.leader_escape) })
+  }
   if (s.stop_atr != null) out.push({ k: '止损', v: '按近波动定距离，跌破就走' })
   if (s.tp1_atr != null) out.push({ k: '止盈', v: '赚一截先减，再涨到位清仓' })
   return out

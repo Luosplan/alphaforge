@@ -182,7 +182,7 @@ def _account(strategy: str, spec: dict, capital: float | None = None) -> dict:
         # `trail_atr` 不在 `PARAM_KEYS` 里（不进基因组），但同样得跟着声明走。
         for key in ("gap_band", "gap_gate", "weak_participate",
                     "need_limit_close", "limit_close_frac", "allow_add",
-                    "weak_huddle", "trail_atr", "trail_give"):
+                    "weak_huddle", "trail_atr", "trail_give", "leader_escape"):
             if key in spec:
                 params[key] = spec[key]
         acc["params"] = params
@@ -199,6 +199,11 @@ def _account(strategy: str, spec: dict, capital: float | None = None) -> dict:
     if live_ma is not None:
         params = dict(acc.get("params") or {})
         params["market_ma"] = live_ma
+        acc["params"] = params
+    # 龙头跌停逃生同理：改了就要立刻生效，不能冻在开户那天。
+    if "leader_escape" in spec:
+        params = dict(acc.get("params") or {})
+        params["leader_escape"] = bool(spec["leader_escape"])
         acc["params"] = params
     # 最终一道钳制：撮合层读的是账户里这份 params，回测读的是 `_live_params`
     # 那份。两者的差别必须为零，否则同一笔委托在页面上和回测里是两个数——
@@ -335,7 +340,7 @@ def overview(request: Request):
                       "exclude_st", "time_stop", "stop_atr", "tp1_atr", "tp2_atr",
                       "gap_band", "market_ma", "weak_participate", "allow_add",
                       "pool_limit_min", "pool_limit_max", "sent_min_top",
-                      "gap_gate", "weak_huddle")},
+                      "gap_gate", "weak_huddle", "leader_escape")},
             "generation": int(acc.get("generation") or 0) if acc else 0,
             "started": bool(acc),
             "paper": {

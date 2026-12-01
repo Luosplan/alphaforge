@@ -202,6 +202,14 @@ FIELDS: list[Field] = [
           "近 5 个交易日主力净流入合计", "资金与量能"),
     Field("volratio", "量比", "倍", "num", ("量比", "放量倍数", "成交量比", "量能比"),
           "当日成交量 / 前 5 日均量", "资金与量能"),
+    Field("open_pct", "开盘涨幅", "%", "num",
+          ("开盘涨幅", "高开", "开盘幅度", "今开涨幅"),
+          "今天开盘相对昨天收盘涨了多少；涨停票里开得越高往往封得越早",
+          "资金与量能"),
+    Field("seal_hold", "全天未开板", "", "bool",
+          ("未开板", "一字板", "封死", "全天封板", "没开板"),
+          "涨停后最低价仍贴着涨停价，全天没打开过——真龙头常见形态",
+          "技术形态"),
 
     # ------------------------------------------------------------ 技术形态（布尔）
     Field("limit_up", "涨停", "", "bool", ("涨停", "涨停板", "封板", "涨停封板"),
@@ -265,9 +273,10 @@ NUMERIC_FIELDS: list[Field] = [f for f in FIELDS if f.kind == "num"]
 # `ind_limit_prev` 只用来判「昨天还没联动」，是布尔语义，不能加权。
 WEIGHTABLE_FIELDS: list[str] = [
     "mom5", "mom20", "mom60", "vol20", "amp5", "dist_high", "volratio", "mainflow",
-    "main_net", "net5d", "roe", "ep", "dividend", "pe", "float_mv",
+    "main_net", "net5d", "roe", "ep", "dividend", "pe", "float_mv", "amount",
     "squeeze", "ma_converge", "pullback5",
     "ind_limit_cnt", "ind_strength", "ind_rank_pct",
+    "open_pct", "seal_hold",
 ]
 
 # 行业口语 → 关键词。真实数据的行业来自东财二级分类（「白酒Ⅱ」「光伏设备」

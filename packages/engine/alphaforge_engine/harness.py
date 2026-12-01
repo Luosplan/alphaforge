@@ -93,7 +93,7 @@ from .backtest import DEFAULTS, MODEL_VERSION, build_panel, run_backtest, slice_
 # 用户抱怨「自进化没用」，根因不在采样、不在目标函数，在这里。
 WEIGHT_GENES: tuple[str, ...] = (
     "mom5", "mom20", "mom60", "vol20", "amp5", "dist_high", "volratio",
-    "mainflow",
+    "mainflow", "amount", "open_pct", "seal_hold",
     "squeeze", "ma_converge", "pullback5",
     "ind_limit_cnt", "ind_strength", "ind_rank_pct",
 )

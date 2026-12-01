@@ -152,35 +152,36 @@ STRATEGIES: list[dict] = [
     {
         "id": "second",
         "name": "一进二",
-        "desc": "专打昨天首板、今天冲二板：明天高开 1.2%～5% 才买，大约拿 6 天",
-        # max_weight=0.52 + stop=1.1：80 日模拟盘收益 +6.6→+7.9，胜率不变，回撤约 23%。
-        "weights": {"ind_limit_cnt": 0.32, "volratio": 0.26,
-                    "ind_strength": 0.26, "ind_rank_pct": 0.16},
+        "desc": "涨停很多时只拿板块最强那只首板：封得死、开得高、成交额大的中军；明天高开再进。龙头跌停先留命，等次日能跑再走",
+        # 选谁：首板池里天天几十上百只涨停，必须认「龙头 / 中军」——
+        # seal_hold（全天未开板）+ open_pct（开得越高往往封得越早）+ amount（资金认的中军），
+        # 再辅以板块强度。量比只做门槛不做打分：作为权重实测是噪声。
+        "weights": {
+            "seal_hold": 0.28, "amount": 0.22, "open_pct": 0.18,
+            "ind_limit_cnt": 0.14, "ind_strength": 0.10, "ind_rank_pct": 0.08,
+        },
         "filters": [
             {"field": "limit_up", "op": "is", "value": True},
-            {"field": "amount", "op": ">=", "value": 0.5},
+            # 中军门槛：0.5 亿太松，跟风杂毛也能进；1 亿起才像板块核心。
+            {"field": "amount", "op": ">=", "value": 1.0},
             {"field": "ind_limit_cnt", "op": ">=", "value": 2},
+            # 行业内偏前：跟风杂毛涨停排在后面，龙头/中军通常在前 40%。
+            {"field": "ind_rank_pct", "op": "<=", "value": 40},
             {"field": "volratio", "op": ">=", "value": 1.2},
         ],
         "pool_limit_min": 1,
         "pool_limit_max": 1,
         "board_tiers": [],
         "top_n": 1,
-        "max_per_industry": 2,
+        "max_per_industry": 1,
         "max_weight": 0.52,
-        # 原参数 1.1 / 2.2 / 4.5 / 3：250 天 −15.15%、胜率 42.4%、回撤 −28.5%、
-        # 最差单笔 −25.8%（盛达资源，跌停穿损，次日开盘才成交）。
-        # 网格 3465 组取 2.0 / 2.2 / 6.0 / 6：+15.38%、胜率 54.8%、
-        # 回撤 −16.1%、最差单笔 −15.2%。
-        # stop 从 1.1 放宽到 2.0 不是「不设止损」：1.1 ATR 在一进二这种追涨停
-        # 的波动里必然被扫，10 笔止损合计亏 26.7 万，等于把 5 张 TP 单的利润
-        # 全还回去还倒欠。放宽后止损 7 笔，尾部从 −25.8% 收到 −15.2%。
-        # tp2=6.0 是搜索上界，配 tp1=2.2 表达的是「赢单让它跑完」。
-        # time_stop 3→6：声明值 3 天的组合没有一个进 Calmar 前 15。
+        # 退出：龙头多条命——跌停当天不砍（一字本来也卖不掉），次日能开板再跑。
+        # stop/tp 网格仍用此前 Pareto 点；leader_escape 是额外的「跌停逃生」纪律。
         "time_stop": 6,
         "stop_atr": 2.0,
         "tp1_atr": 2.2,
         "tp2_atr": 6.0,
+        "leader_escape": True,
         "market_ma": 0,
         "sent_min_top": 2,
         "weak_participate": True,
@@ -835,6 +836,13 @@ def strategy_list(custom: list[dict] | None = None) -> list[dict]:
             "weak_participate": s.get("weak_participate", False),
             "weak_huddle": s.get("weak_huddle", True),
             "need_limit_close": s.get("need_limit_close", False),
+            "leader_escape": bool(s.get("leader_escape", False)),
+            "stop_atr": s.get("stop_atr"),
+            "tp1_atr": s.get("tp1_atr"),
+            "tp2_atr": s.get("tp2_atr"),
+            "allow_add": s.get("allow_add", True),
+            "pool_limit_max": s.get("pool_limit_max", 0),
+            "sent_min_top": s.get("sent_min_top", 0),
             "exclude_st": True,
             "builtin": True,
         }

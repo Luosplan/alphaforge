@@ -302,6 +302,8 @@ FACTOR_NUMERIC: tuple[str, ...] = (
     "limit_cnt",
     # v4：日波准入。追加在末尾，与 ALTER 顺序一致，避免老库 INSERT 错位。
     "amp5",
+    # v5：一进二认龙头——开盘涨幅（早封代理）与成交额一起用。
+    "open_pct",
 )
 
 FACTOR_BOOL: tuple[str, ...] = (
@@ -311,6 +313,8 @@ FACTOR_BOOL: tuple[str, ...] = (
     # v3 追加：烂板。弱转强策略的「弱」有一半来自它，只有 high 能判，
     # 收盘涨幅和成交量都替代不了。
     "failed_limit",
+    # v5：全天未开板。打板/一进二认「真龙头」：开盘就封、全天不开。
+    "seal_hold",
 )
 
 FACTOR_TEXT: tuple[str, ...] = ("industry", "board")

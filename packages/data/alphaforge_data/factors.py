@@ -150,6 +150,16 @@ def compute(sym: dict, series: dict, memberships: set[str]) -> dict | None:
     prev_close = closes[-2] if n >= 2 and closes[-2] else 0.0
     hi_chg = (highs[-1] / prev_close - 1) if prev_close else 0.0
     failed_limit = 1 if (hi_chg >= limit - 0.002 and chg < limit - 0.002) else 0
+    # 龙头代理（与回测面板同口径）：开盘涨幅看封板早晚；最低价是否仍贴涨停价
+    # 看全天有没有开过板。成交额另有 amount，三者一起才是「中军龙头」。
+    # 用不复权价对昨收：除权日复权价会把一字板算破。
+    raw_prev = raw_closes[-2] if n >= 2 and raw_closes[-2] else 0.0
+    raw_open = float(series["raw_open"][-1]) if series.get("raw_open") else 0.0
+    raw_low = float(series["raw_low"][-1]) if series.get("raw_low") else 0.0
+    open_pct = round((raw_open / raw_prev - 1) * 100, 2) if raw_prev else 0.0
+    seal_hold = 1 if (
+        raw_prev > 0 and raw_low >= raw_prev * (1 + limit * 0.997)
+    ) else 0
 
     # 连板数：从最新一根往前数连续涨停的天数。30 天封顶——A 股再长的连板
     # 几乎不存在，而不封顶会让一条脏数据（比如除权日的假涨跌幅）数出几百。
@@ -213,6 +223,8 @@ def compute(sym: dict, series: dict, memberships: set[str]) -> dict | None:
         # ---- 连板数（打板策略的硬门槛）
         "limit_cnt": float(limit_cnt),
         "failed_limit": failed_limit,
+        "open_pct": open_pct,
+        "seal_hold": seal_hold,
         # 中间量，不入库（不在 FACTOR_COLUMNS 里，写库时自然被忽略）：
         # 「同日行业涨停家数」和「昨日行业涨停家数」差一天，就是板块联动
         # 第一天的判据。存下来会被下一个交易日的同步覆盖，没有意义。

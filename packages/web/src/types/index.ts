@@ -1153,6 +1153,7 @@ export interface LabStrategyRow {
     sent_min_top?: number
     gap_gate?: boolean
     weak_huddle?: boolean
+    leader_escape?: boolean
   }
   generation: number
   started: boolean

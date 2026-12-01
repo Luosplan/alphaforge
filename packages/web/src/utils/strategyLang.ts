@@ -11,6 +11,9 @@ export const FACTOR_LABEL: Record<string, string> = {
   amp5: '近 5 日振幅',
   dist_high: '离一年高点还有多远',
   volratio: '今天量比平时大多少',
+  open_pct: '开盘涨了多少（封得早不早）',
+  seal_hold: '全天有没有开过板',
+  amount: '成交额（是不是中军）',
   mainflow: '主力净流入占比',
   main_net: '主力净流入金额',
   net5d: '近 5 日主力净流入',
@@ -26,7 +29,6 @@ export const FACTOR_LABEL: Record<string, string> = {
   dividend: '股息率',
   float_mv: '流通市值',
   change_pct: '今日涨跌幅',
-  amount: '成交额',
   limit_up: '今天涨停',
   limit_cnt: '连板天数',
   above_ma20: '站上 20 日线',
@@ -49,6 +51,7 @@ export const PARAM_LABEL: Record<string, string> = {
   need_limit_close: '当天必须封住涨停',
   limit_close_frac: '封板时间占比下限',
   allow_add: '浮盈后还加不加仓',
+  leader_escape: '龙头跌停先留命、次日再跑',
   pool_limit_min: '连板下限',
   pool_limit_max: '连板上限',
   sent_min_top: '市场情绪最低连板',
@@ -116,6 +119,7 @@ export function formatSpecValue(key: string, value: unknown): string {
   if (typeof value === 'boolean') {
     if (key === 'weak_participate') return value ? '弱市继续做' : '弱市先停手'
     if (key === 'allow_add') return value ? '允许加仓' : '不加仓'
+    if (key === 'leader_escape') return value ? '跌停先留命，次日再跑' : '否'
     if (key === 'gap_gate') return value ? '开' : '关'
     if (key === 'need_limit_close') return value ? '要' : '不要'
     if (key === 'weak_huddle') return value ? '要抱团' : '不要求'

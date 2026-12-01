@@ -35,6 +35,9 @@ _FACTOR_V3_COLUMNS: tuple[str, ...] = ("failed_limit",)
 # schema v4：日波策略准入——近 5 日平均振幅（含今日）。
 _FACTOR_V4_COLUMNS: tuple[str, ...] = ("amp5",)
 
+# schema v5：一进二认龙头——开盘涨幅 + 全天未开板。
+_FACTOR_V5_COLUMNS: tuple[str, ...] = ("open_pct", "seal_hold")
+
 
 def db_path() -> Path:
     raw = os.environ.get("AF_DB", "").strip()
@@ -71,7 +74,8 @@ def _migrate_factor(conn: sqlite3.Connection) -> None:
     if not info:
         return
     have = {row[1] for row in info}
-    for col in _FACTOR_V2_COLUMNS + _FACTOR_V3_COLUMNS + _FACTOR_V4_COLUMNS:
+    for col in (_FACTOR_V2_COLUMNS + _FACTOR_V3_COLUMNS + _FACTOR_V4_COLUMNS
+                + _FACTOR_V5_COLUMNS):
         if col not in have:
             conn.execute(f"ALTER TABLE factor ADD COLUMN {col} REAL")
 
