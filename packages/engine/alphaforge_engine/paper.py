@@ -635,10 +635,8 @@ def _advance(engine, feed: _Feed, account: dict, prof: dict, date_s: str,
                    list(account.get("screens") or []),
         # 完整撮合对照（成交/未成交/滑点），策略页「成交」页签直接读这里。
         # 以前只落 skips，页面上看不到「计划卡到底有没有变成钱」。
-        "execution": ([*list(account.get("execution") or []),
-                       {**match_orders(orders, prev_plans,
-                                       trades[trade_seq_before:], date_s, log=log),
-                        "skips": skips}])[-journal.ACCOUNT_KEEP:],
+        "execution": _push_execution(
+            account, orders, prev_plans, trades[trade_seq_before:], date_s, log, skips),
         # 每次推进都覆盖：这份复核是「今天这次」的结论，留着昨天的只会让
         # 卡片上出现一张过期的否决理由。
         "llm_review": (meta or {}).get("review"),
@@ -648,6 +646,20 @@ def _advance(engine, feed: _Feed, account: dict, prof: dict, date_s: str,
         "date": date_s, "nav": round(nav, 2), "log": log,
         "positions": len(positions), "orders": len(new_orders),
     }
+
+
+# 成交页签要对照「计划卡有没有变成钱」，比 screens 的 5 日窗口留更长。
+EXECUTION_KEEP = 30
+
+
+def _push_execution(account: dict, orders: list, plans: list, day_trades: list,
+                    date_s: str, log: list, skips: list) -> list:
+    """有委托或跳过才记一格；空日不占 EXECUTION_KEEP 名额。"""
+    hist = list(account.get("execution") or [])
+    if not orders and not skips:
+        return hist[-EXECUTION_KEEP:]
+    day = {**match_orders(orders, plans, day_trades, date_s, log=log), "skips": skips}
+    return [*hist, day][-EXECUTION_KEEP:]
 
 
 def _held_action(plan: dict, pos: dict, nav: float,

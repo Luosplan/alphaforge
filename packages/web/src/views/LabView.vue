@@ -29,6 +29,14 @@ import type {
   Strategy,
 } from '@/types'
 import { fmtMoney, fmtPct, toneOf } from '@/utils/format'
+import {
+  SPEC_LABEL,
+  factorLabel,
+  filterChip,
+  formatSpecValue,
+  paramLabel,
+  weightTone,
+} from '@/utils/strategyLang'
 import EquityChart from '@/components/EquityChart.vue'
 import PlayBook from '@/components/PlayBook.vue'
 import StrategyEditor from '@/components/StrategyEditor.vue'
@@ -55,7 +63,7 @@ const rightTab = ref<'board' | 'overview' | 'plans' | 'fills' | 'backtest' | 'pa
 const rightTags = computed(() =>
   active.value
     ? ([
-        { key: 'overview', label: '收益概览' },
+        { key: 'overview', label: '概览' },
         { key: 'plans', label: '计划卡' },
         { key: 'fills', label: '成交' },
         { key: 'backtest', label: '测试收益' },
@@ -108,25 +116,52 @@ const DAY_OPTIONS = [
 const evoForm = ref({ population: 24, generations: 6, days: 500 })
 let poller: number | null = null
 
-const FACTOR_LABEL: Record<string, string> = {
-  mom5: '5 日动量',
-  mom20: '20 日动量',
-  mom60: '60 日动量',
-  vol20: '20 日波动率',
-  amp5: '5 日平均振幅',
-  dist_high: '距 52 周高点',
-  volratio: '量比',
-  mainflow: '主力净流入占比',
-  main_net: '主力净流入',
-  squeeze: '缩量收窄',
-  ma_converge: '均线粘合',
-  pullback5: '距 5 日高回撤',
-  ind_limit_cnt: '同行业涨停家数',
-  ind_strength: '行业当日均涨',
-  ind_rank_pct: '行业内排名分位',
+const strategies = computed<LabStrategyRow[]>(() => overview.value?.strategies ?? [])
+
+function ruleChips(row: LabStrategyRow, limit = 4): string[] {
+  const chips = (row.spec.filters || []).map((f) => filterChip(f)).filter(Boolean)
+  if (row.spec.pool_limit_min != null || row.spec.pool_limit_max != null) {
+    const lo = row.spec.pool_limit_min ?? 1
+    const hi = row.spec.pool_limit_max ?? lo
+    chips.unshift(lo === hi ? `只做 ${lo} 板` : `只做 ${lo}～${hi} 板`)
+  }
+  return chips.slice(0, limit)
 }
 
-const strategies = computed<LabStrategyRow[]>(() => overview.value?.strategies ?? [])
+function tradeRules(row: LabStrategyRow | { spec: LabStrategyRow['spec'] } | null): Array<{ k: string; v: string }> {
+  if (!row?.spec) return []
+  const s = row.spec
+  const out: Array<{ k: string; v: string }> = []
+  if (s.top_n != null) out.push({ k: '同时最多', v: `${s.top_n} 只` })
+  if (s.max_per_industry != null) out.push({ k: '同行上限', v: `${s.max_per_industry} 只` })
+  if (s.time_stop != null) out.push({ k: '最长持有', v: `${s.time_stop} 个交易日` })
+  if (s.gap_band?.length === 2) out.push({ k: '明天高开', v: `${s.gap_band[0]}%～${s.gap_band[1]}% 才买` })
+  if (s.market_ma != null) out.push({ k: '大盘择时', v: formatSpecValue('market_ma', s.market_ma) })
+  if (s.weak_participate != null) {
+    out.push({ k: '弱市', v: formatSpecValue('weak_participate', s.weak_participate) })
+  }
+  if (s.allow_add != null) out.push({ k: '加仓', v: formatSpecValue('allow_add', s.allow_add) })
+  if (s.stop_atr != null) out.push({ k: '止损', v: '按近波动定距离，跌破就走' })
+  if (s.tp1_atr != null) out.push({ k: '止盈', v: '赚一截先减，再涨到位清仓' })
+  return out
+}
+
+const activeRuleChips = computed(() => (active.value ? ruleChips(active.value, 8) : []))
+const activeTradeRules = computed(() => tradeRules(active.value))
+const activeWeights = computed(() => {
+  const w = active.value?.spec.weights ?? {}
+  const rows = Object.entries(w).filter(([, v]) => v > 0)
+  const max = Math.max(...rows.map(([, v]) => v), 0.01)
+  return rows
+    .sort((a, b) => b[1] - a[1])
+    .map(([k, v]) => ({
+      key: k,
+      label: factorLabel(k),
+      tone: weightTone(v),
+      width: (v / max) * 100,
+      value: `${(v * 100).toFixed(0)}%`,
+    }))
+})
 
 /** 左栏渲染顺序。`order` 是落盘的顺序；表里漏掉的 id（刚新建还没存顺序）
  *  保持后端原顺序挂在末尾，不会被吞掉。 */
@@ -447,7 +482,12 @@ watch(activeId, (id) => {
 })
 
 watch(rightTab, async (tab) => {
-  if (tab !== 'fills' || activeId.value) return
+  if (tab !== 'fills') return
+  if (activeId.value) {
+    // 切到成交时强制刷新账户，拿到最新 execution / trades
+    await loadDetail(activeId.value)
+    return
+  }
   try {
     const got = await api.trades()
     allFills.value = got.items
@@ -526,65 +566,27 @@ const genomeRows = computed<GenomeRow[]>(() => {
   const b = evoData.best.genome as LabGenome
   const rows: GenomeRow[] = Object.keys(b.weights).map((k) => ({
     key: k,
-    label: FACTOR_LABEL[k] ?? k,
+    label: factorLabel(k),
     before: a.weights[k] ?? 0,
     after: b.weights[k] ?? 0,
     kind: 'weight',
   }))
-  const structural: Array<{ key: keyof LabGenome; label: string }> = [
-    { key: 'top_n', label: '持仓数上限' },
-    { key: 'max_per_industry', label: '每行业上限' },
-    { key: 'stop_atr', label: '止损 ATR 倍数' },
-    { key: 'tp1_atr', label: 'TP1 ATR 倍数' },
-    { key: 'tp2_atr', label: 'TP2 ATR 倍数' },
-    { key: 'time_stop', label: '时间止损（日）' },
+  const structural: Array<keyof LabGenome> = [
+    'top_n', 'max_per_industry', 'stop_atr', 'tp1_atr', 'tp2_atr', 'time_stop',
   ]
-  for (const s of structural) {
+  for (const key of structural) {
     rows.push({
-      key: String(s.key),
-      label: s.label,
-      before: Number(a[s.key]),
-      after: Number(b[s.key]),
+      key: String(key),
+      label: paramLabel(String(key)),
+      before: Number(a[key]),
+      after: Number(b[key]),
       kind: 'param',
     })
   }
   return rows
 })
 
-/* 进化产物 = 搜索出来的完整 spec。参数对比表只摊开 6 个结构参数和权重，
- * 但真正写进账户、决定下一次选股的是整份定义（排序字段、过滤条件、择时闸
- * 都在里面），所以这里把整份摆出来，并允许复制 / 导出成知识库条目。 */
-const SPEC_LABEL: Record<string, string> = {
-  id: '策略代号',
-  name: '策略名称',
-  desc: '一句话定义',
-  top_n: '持仓只数',
-  max_per_industry: '同行业上限',
-  pool_limit_min: '涨停池下限',
-  time_stop: '时间止损（交易日）',
-  market_ma: '择时均线（0 = 不看大盘）',
-  weak_participate: '弱市照常参与',
-  weak_huddle: '弱市要求行业抱团',
-  gap_band: '次日高开区间（%）',
-  gap_gate: '跳空闸',
-  need_limit_close: '要求收盘封住涨停',
-  limit_close_frac: '封板时间占比下限',
-  allow_add: '允许浮盈加仓',
-  sort: '排序',
-}
-
-const OP_LABEL: Record<string, string> = {
-  '>=': '≥', '<=': '≤', '>': '>', '<': '<', is: '=', in: '属于', between: '介于',
-}
-
-/* 过滤条件里混着行情字段，不在因子字典里；这几个是策略定义里会用到的 */
-const FILTER_FIELD_LABEL: Record<string, string> = {
-  limit_up: '当日涨停',
-  amount: '成交额（亿）',
-  above_ma20: '站上 20 日线',
-  above_ma60: '站上 60 日线',
-}
-
+/* 进化产物 = 完整策略定义；对比表只摊结构参数，这里把选股条件也摊开给人看。 */
 const evoSpec = computed<Record<string, unknown> | null>(
   () => (detail.value?.evolution?.best.spec as Record<string, unknown>) ?? null,
 )
@@ -592,23 +594,10 @@ const evoSpec = computed<Record<string, unknown> | null>(
 const specName = computed(() => String(evoSpec.value?.name ?? detail.value?.name ?? ''))
 const specDesc = computed(() => String(evoSpec.value?.desc ?? ''))
 
-function specText(v: unknown): string {
-  if (v === null || v === undefined) return '—'
-  if (typeof v === 'boolean') return v ? '是' : '否'
-  if (Array.isArray(v)) return v.join(' ~ ')
-  if (typeof v === 'object') {
-    const sort = v as { by?: string; desc?: boolean }
-    if (sort.by) return `${sort.by} ${sort.desc ? '降序' : '升序'}`
-    return JSON.stringify(v)
-  }
-  return String(v)
-}
-
 const specRows = computed(() =>
   Object.entries(evoSpec.value ?? {})
-    // 名称与一句话定义已经写在卡片头部，网格里再摆一遍会把这一行撑成四行
-    .filter(([k]) => k !== 'weights' && k !== 'filters' && k !== 'desc')
-    .map(([k, v]) => ({ key: k, label: SPEC_LABEL[k] ?? k, value: specText(v) })),
+    .filter(([k]) => k !== 'weights' && k !== 'filters' && k !== 'desc' && k !== 'name' && k !== 'id')
+    .map(([k, v]) => ({ key: k, label: SPEC_LABEL[k] ?? paramLabel(k), value: formatSpecValue(k, v) })),
 )
 
 const specWeights = computed(() => {
@@ -618,16 +607,18 @@ const specWeights = computed(() => {
   return rows
     .sort((a, b) => b[1] - a[1])
     .map(([k, v]) => ({
-      key: k, label: FACTOR_LABEL[k] ?? k, width: (v / max) * 100, value: `${(v * 100).toFixed(1)}%`,
+      key: k,
+      label: factorLabel(k),
+      tone: weightTone(v),
+      width: (v / max) * 100,
+      value: `${(v * 100).toFixed(0)}%`,
     }))
 })
 
 const specFilters = computed(() =>
   ((evoSpec.value?.filters ?? []) as Array<Record<string, unknown>>).map((f, i) => ({
     key: `${f.field}-${i}`,
-    label: FACTOR_LABEL[String(f.field)] ?? FILTER_FIELD_LABEL[String(f.field)] ?? String(f.field),
-    op: OP_LABEL[String(f.op)] ?? String(f.op),
-    value: specText(f.value),
+    text: filterChip(f),
   })),
 )
 
@@ -660,11 +651,9 @@ async function exportSpec() {
     '| --- | --- |',
     ...specWeights.value.map((r) => `| ${r.label} | ${r.value} |`),
     '',
-    '选股条件',
+    '买票门槛',
     '',
-    '| 因子 | 关系 | 阈值 |',
-    '| --- | --- | --- |',
-    ...specFilters.value.map((f) => `| ${f.label} | ${f.op} | ${f.value} |`),
+    ...specFilters.value.map((f) => `- ${f.text}`),
     '',
     '说明',
     '',
@@ -802,7 +791,7 @@ onBeforeUnmount(stopPoll)
         :stroke-width="5"
       />
       <div v-if="evo?.running && evo.best" class="pg-best num">
-        当前最优 · 卡玛 {{ evo.best.calmar ?? '—' }} · 胜率 {{ evo.best.win_rate ?? '—' }}% ·
+        当前最优 · 收益/回撤 {{ evo.best.calmar ?? '—' }} · 胜率 {{ evo.best.win_rate ?? '—' }}% ·
         回撤 {{ pct(evo.best.max_drawdown) }}
       </div>
     </section>
@@ -965,34 +954,34 @@ onBeforeUnmount(stopPoll)
             </div>
             <div class="tag-content">
               <template v-if="active">
-                <div v-if="rightTab === 'overview'">
+                <div v-if="rightTab === 'overview'" class="overview-pane">
                   <div class="dt-strip mh-strip">
                     <div>
-                      <span class="k">区间收益</span>
+                      <span class="k">这段赚了多少</span>
                       <b class="num" :class="toneOf(active.backtest?.metrics.total_return)">
                         {{ active.backtest ? pct(active.backtest.metrics.total_return) : '—' }}
                       </b>
                     </div>
                     <div>
-                      <span class="k">年化</span>
+                      <span class="k">折合年化</span>
                       <b class="num" :class="toneOf(active.backtest?.metrics.annual_return)">
                         {{ active.backtest ? pct(active.backtest.metrics.annual_return) : '—' }}
                       </b>
                     </div>
                     <div>
-                      <span class="k">最大回撤</span>
+                      <span class="k">最多亏过</span>
                       <b class="num down">
                         {{ active.backtest ? pct(active.backtest.metrics.max_drawdown) : '—' }}
                       </b>
                     </div>
                     <div>
-                      <span class="k">卡玛</span>
+                      <span class="k">收益/回撤比</span>
                       <b class="num" :class="toneOf(active.backtest?.metrics.calmar)">
                         {{ active.backtest ? active.backtest.metrics.calmar : '—' }}
                       </b>
                     </div>
                     <div>
-                      <span class="k">回测胜率</span>
+                      <span class="k">赚钱笔数占比</span>
                       <b class="num">
                         {{ active.backtest ? `${active.backtest.metrics.win_rate}%` : '—' }}
                       </b>
@@ -1002,14 +991,48 @@ onBeforeUnmount(stopPoll)
                       <b class="num">{{ active.paper ? fmtMoney(active.paper.summary.nav) : '未启动' }}</b>
                     </div>
                     <div>
-                      <span class="k">累计盈亏</span>
+                      <span class="k">模拟累计盈亏</span>
                       <b class="num" :class="toneOf(active.paper?.summary.pnl)">
                         {{ active.paper ? wan(active.paper.summary.pnl) : '—' }}
                       </b>
                     </div>
                   </div>
+
+                  <section class="rule-block">
+                    <div class="block-title">
+                      买什么样的票
+                      <span class="muted">下面每条都要满足</span>
+                    </div>
+                    <div v-if="activeRuleChips.length" class="rule-chips">
+                      <span v-for="(c, i) in activeRuleChips" :key="i" class="rule-chip">{{ c }}</span>
+                    </div>
+                    <p v-else class="muted sm">没有硬门槛，主要靠「更看重什么」排序。</p>
+                  </section>
+
+                  <section v-if="activeWeights.length" class="rule-block">
+                    <div class="block-title">更看重什么</div>
+                    <div class="wg">
+                      <div v-for="w in activeWeights" :key="w.key" class="wg-row">
+                        <span class="wg-label">{{ w.label }}</span>
+                        <span class="wg-bar"><i :style="{ width: `${w.width}%` }" /></span>
+                        <span class="wg-tone">{{ w.tone }}</span>
+                        <span class="num">{{ w.value }}</span>
+                      </div>
+                    </div>
+                  </section>
+
+                  <section v-if="activeTradeRules.length" class="rule-block">
+                    <div class="block-title">怎么买卖</div>
+                    <div class="trade-rules">
+                      <div v-for="r in activeTradeRules" :key="r.k" class="tr-row">
+                        <span class="k">{{ r.k }}</span>
+                        <span class="v">{{ r.v }}</span>
+                      </div>
+                    </div>
+                  </section>
+
                   <p class="ov-note">
-                    区间收益、年化、回撤、卡玛、胜率来自回测；模拟盘净值与累计盈亏来自纸面账户，两者互不影响。
+                    上面收益数字来自历史回测；模拟盘净值是纸面账户，推进后才跟着变钱。两者不混算。
                   </p>
                 </div>
               </template>
@@ -1040,42 +1063,43 @@ onBeforeUnmount(stopPoll)
                       </el-button>
                     </header>
                     <p class="scard-desc">{{ s.desc || '用户自定义策略' }}</p>
+                    <div v-if="ruleChips(s).length" class="scard-rules">
+                      <span v-for="(c, i) in ruleChips(s)" :key="i" class="rule-chip">{{ c }}</span>
+                    </div>
                     <div class="scard-metrics">
                       <div>
-                        <span class="k">区间收益</span>
+                        <span class="k">这段收益</span>
                         <b class="num" :class="toneOf(s.backtest?.metrics.total_return)">
                           {{ s.backtest ? pct(s.backtest.metrics.total_return) : '—' }}
                         </b>
                       </div>
                       <div>
-                        <span class="k">年化</span>
-                        <b class="num" :class="toneOf(s.backtest?.metrics.annual_return)">
-                          {{ s.backtest ? pct(s.backtest.metrics.annual_return) : '—' }}
-                        </b>
-                      </div>
-                      <div>
-                        <span class="k">最大回撤</span>
+                        <span class="k">最多亏过</span>
                         <b class="num down">
                           {{ s.backtest ? pct(s.backtest.metrics.max_drawdown) : '—' }}
                         </b>
                       </div>
                       <div>
-                        <span class="k">卡玛</span>
-                        <b class="num" :class="toneOf(s.backtest?.metrics.calmar)">
-                          {{ s.backtest ? s.backtest.metrics.calmar : '—' }}
-                        </b>
-                      </div>
-                      <div>
-                        <span class="k">胜率</span>
+                        <span class="k">赚钱占比</span>
                         <b class="num">
                           {{ s.backtest ? `${s.backtest.metrics.win_rate}%` : '—' }}
                         </b>
                       </div>
                       <div>
-                        <span class="k">模拟盘</span>
+                        <span class="k">模拟盈亏</span>
                         <b class="num" :class="toneOf(s.paper?.summary.pnl)">
-                          {{ s.paper ? fmtMoney(s.paper.summary.nav) : '未启动' }}
+                          {{ s.paper ? wan(s.paper.summary.pnl) : '未启动' }}
                         </b>
+                      </div>
+                      <div>
+                        <span class="k">模拟胜率</span>
+                        <b class="num">
+                          {{ s.paper ? `${s.paper.statistics.win_rate}%` : '—' }}
+                        </b>
+                      </div>
+                      <div>
+                        <span class="k">推进到</span>
+                        <b class="num">{{ s.paper?.last_run ?? '—' }}</b>
                       </div>
                     </div>
                     <footer class="scard-ops" @click.stop>
@@ -1173,7 +1197,7 @@ onBeforeUnmount(stopPoll)
                               class="num"
                               :title="
                                 p.entry_rule
-                                  ? `次日开盘落在 ${p.entry_rule} 区间才建仓；ATR 区间只用来定止损`
+                                  ? `次日开盘落在 ${p.entry_rule} 才建仓；止损距离按近期波动定`
                                   : '建仓区由 ATR(14) 定标尺'
                               "
                             >
@@ -1239,10 +1263,10 @@ onBeforeUnmount(stopPoll)
                 </div>
               </div>
 
-              <template v-if="active">
-                <div v-if="rightTab === 'fills'" class="dt-body fills-pane">
-                  <template v-if="active">
-                    <template v-if="detail && detail.id === active.id && detail.paper">
+              <div v-if="rightTab === 'fills'" class="dt-body fills-pane">
+                <template v-if="active">
+                  <template v-if="detail && detail.id === active.id">
+                    <template v-if="detail.paper">
                       <div class="dt-strip">
                         <div>
                           <span class="k">成交笔数</span>
@@ -1315,7 +1339,7 @@ onBeforeUnmount(stopPoll)
                               </tr>
                             </tbody>
                           </table>
-                          <div v-else-if="day.skips?.length" class="skip-list">
+                          <div v-if="day.skips?.length" class="skip-list">
                             <div v-for="(s, i) in day.skips" :key="i" class="muted">
                               {{ s.code }} · {{ s.bucket || '跳过' }} · {{ s.reason }}
                             </div>
@@ -1366,55 +1390,58 @@ onBeforeUnmount(stopPoll)
                         <div v-else class="empty sm">还没有成交。推进模拟盘后，计划卡撮合结果会出现在这里。</div>
                       </section>
                     </template>
-                    <div v-else class="empty">正在加载…</div>
+                    <div v-else class="empty sm">尚未启动模拟盘。先推进一次，再看计划卡撮合与成交流水。</div>
                   </template>
+                  <div v-else class="empty">正在加载…</div>
+                </template>
 
-                  <template v-else>
-                    <div class="block-title">
-                      全策略成交流水
-                      <span class="muted">点左侧某条策略可看计划卡撮合对照</span>
-                    </div>
-                    <table v-if="allFills.length" class="dtable">
-                      <thead>
-                        <tr>
-                          <th class="ta-r">日期</th>
-                          <th>标的</th>
-                          <th>方向</th>
-                          <th class="ta-r">价格</th>
-                          <th class="ta-r">股数</th>
-                          <th class="ta-r">盈亏</th>
-                          <th>策略</th>
-                          <th>备注</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        <tr v-for="(t, i) in allFills" :key="t.id || i">
-                          <td class="ta-r num">{{ t.trade_date.slice(5) }}</td>
-                          <td>
-                            <button class="linkish" type="button" @click="openStock(t.code)">
-                              {{ t.name }}
-                              <span class="num muted"> {{ t.code }}</span>
-                            </button>
-                          </td>
-                          <td>
-                            <span class="pill" :class="t.side === 'BUY' ? 'triggered' : 'holding'">
-                              {{ t.side === 'BUY' ? '买入' : '卖出' }}
-                            </span>
-                          </td>
-                          <td class="ta-r num">{{ t.price }}</td>
-                          <td class="ta-r num">{{ t.shares }}</td>
-                          <td class="ta-r num" :class="t.pnl == null ? '' : toneOf(t.pnl)">
-                            {{ t.pnl == null ? '—' : fmtMoney(t.pnl) }}
-                          </td>
-                          <td>{{ t.strategy || '—' }}</td>
-                          <td class="muted">{{ t.note || '' }}</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                    <div v-else class="empty sm">还没有成交记录</div>
-                  </template>
-                </div>
+                <template v-else>
+                  <div class="block-title">
+                    全策略成交流水
+                    <span class="muted">点左侧某条策略可看计划卡撮合对照</span>
+                  </div>
+                  <table v-if="allFills.length" class="dtable">
+                    <thead>
+                      <tr>
+                        <th class="ta-r">日期</th>
+                        <th>标的</th>
+                        <th>方向</th>
+                        <th class="ta-r">价格</th>
+                        <th class="ta-r">股数</th>
+                        <th class="ta-r">盈亏</th>
+                        <th>策略</th>
+                        <th>备注</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="(t, i) in allFills" :key="t.id || i">
+                        <td class="ta-r num">{{ t.trade_date.slice(5) }}</td>
+                        <td>
+                          <button class="linkish" type="button" @click="openStock(t.code)">
+                            {{ t.name }}
+                            <span class="num muted"> {{ t.code }}</span>
+                          </button>
+                        </td>
+                        <td>
+                          <span class="pill" :class="t.side === 'BUY' ? 'triggered' : 'holding'">
+                            {{ t.side === 'BUY' ? '买入' : '卖出' }}
+                          </span>
+                        </td>
+                        <td class="ta-r num">{{ t.price }}</td>
+                        <td class="ta-r num">{{ t.shares }}</td>
+                        <td class="ta-r num" :class="t.pnl == null ? '' : toneOf(t.pnl)">
+                          {{ t.pnl == null ? '—' : fmtMoney(t.pnl) }}
+                        </td>
+                        <td>{{ t.strategy || '—' }}</td>
+                        <td class="muted">{{ t.note || '' }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                  <div v-else class="empty sm">还没有成交记录</div>
+                </template>
+              </div>
 
+              <template v-if="active">
                 <div v-if="rightTab === 'backtest'">
                   <template v-if="detail && detail.id === active?.id">
                   <div v-if="detail.backtest?.available" class="dt-body">
@@ -1478,7 +1505,7 @@ onBeforeUnmount(stopPoll)
                     <div class="block-title">生效权重</div>
                     <div class="wg">
                       <div v-for="(w, k) in detail.backtest.weights" :key="k" class="wg-row">
-                        <span class="wg-label">{{ FACTOR_LABEL[k] ?? k }}</span>
+                        <span class="wg-label">{{ factorLabel(k) }}</span>
                         <span class="wg-bar"><i :style="{ width: `${Math.max(w * 100, 2)}%` }" /></span>
                         <span class="num">{{ (w * 100).toFixed(1) }}%</span>
                       </div>
@@ -1510,7 +1537,7 @@ onBeforeUnmount(stopPoll)
                           <th class="ta-r">成本</th>
                           <th class="ta-r">现价</th>
                           <th class="ta-r">浮动盈亏</th>
-                          <th class="ta-r">止损 / TP1</th>
+                          <th class="ta-r">止损 / 一档止盈</th>
                           <th class="ta-r">持有</th>
                         </tr>
                       </thead>
@@ -1641,7 +1668,7 @@ onBeforeUnmount(stopPoll)
                           <th class="ta-r">现价</th>
                           <th class="ta-r">浮动盈亏</th>
                           <th class="ta-r">止损</th>
-                          <th class="ta-r">TP1 / TP2</th>
+                          <th class="ta-r">一档 / 二档止盈</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -1656,7 +1683,7 @@ onBeforeUnmount(stopPoll)
                           <td class="ta-r num down">{{ h.stop }}</td>
                           <td class="ta-r num">
                             <span class="up">{{ h.tp1 }}</span> / {{ h.tp2 }}
-                            <i v-if="h.tp1_done" class="chip warn">TP1 已减</i>
+                            <i v-if="h.tp1_done" class="chip warn">已减一半</i>
                           </td>
                         </tr>
                       </tbody>
@@ -1747,7 +1774,7 @@ onBeforeUnmount(stopPoll)
                     <div class="block-title">
                       逐代最优 / 均值
                       <span class="muted">
-                        得分 = min(卡玛, 4) + 0.6×（胜率−50%）+ 0.2×（仓位−50%）− 0.02×换手
+                        得分看「赚得稳不稳」：收益/回撤比 + 胜率 + 仓位，减换手惩罚
                       </span>
                     </div>
                     <table class="dtable center">
@@ -1917,20 +1944,20 @@ onBeforeUnmount(stopPoll)
 
                         <div class="spec-cols">
                           <div>
-                            <div class="spec-sub">因子权重</div>
+                            <div class="spec-sub">更看重什么</div>
                             <div v-for="w in specWeights" :key="w.key" class="w-row">
                               <span class="w-name">{{ w.label }}</span>
                               <span class="w-bar"><i :style="{ width: `${w.width}%` }" /></span>
+                              <span class="w-tone">{{ w.tone }}</span>
                               <span class="w-val num">{{ w.value }}</span>
                             </div>
                           </div>
                           <div>
-                            <div class="spec-sub">选股条件</div>
+                            <div class="spec-sub">买票门槛</div>
                             <div v-for="f in specFilters" :key="f.key" class="f-row">
-                              <span class="f-name">{{ f.label }}</span>
-                              <span class="num">{{ f.op }} {{ f.value }}</span>
+                              <span class="f-name">{{ f.text }}</span>
                             </div>
-                            <p v-if="!specFilters.length" class="muted">不设过滤条件</p>
+                            <p v-if="!specFilters.length" class="muted">不设硬门槛</p>
                           </div>
                         </div>
 
@@ -1961,10 +1988,11 @@ onBeforeUnmount(stopPoll)
                 <div v-else class="empty">正在加载…</div>
                 </div>
 
-                <div v-if="rightTab === 'docs'" class="docs-pane">
-                  <KnowledgeView embedded />
-                </div>
               </template>
+
+              <div v-if="rightTab === 'docs'" class="docs-pane">
+                <KnowledgeView embedded />
+              </div>
             </div>
           </div>
         </section>
@@ -2733,9 +2761,9 @@ onBeforeUnmount(stopPoll)
 
 .wg-row {
   display: grid;
-  grid-template-columns: 104px 1fr 52px;
+  grid-template-columns: minmax(88px, 1.2fr) 1fr auto 44px;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   font-size: 11.5px;
 }
 
@@ -2893,7 +2921,7 @@ onBeforeUnmount(stopPoll)
 
 .w-row {
   display: grid;
-  grid-template-columns: 92px 1fr 46px;
+  grid-template-columns: minmax(72px, 1.1fr) 1fr auto 40px;
   align-items: center;
   gap: 8px;
   font-size: 11.5px;
@@ -3373,6 +3401,74 @@ onBeforeUnmount(stopPoll)
   color: var(--af-ink-4);
 }
 
+.overview-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.rule-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rule-chips,
+.scard-rules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rule-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--af-brand-soft);
+  color: var(--af-brand);
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.35;
+}
+
+.trade-rules {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+}
+
+.tr-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tr-row .k {
+  font-size: 10.5px;
+  color: var(--af-ink-3);
+}
+
+.tr-row .v {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--af-ink-2);
+  line-height: 1.35;
+}
+
+.wg-tone,
+.w-tone {
+  font-size: 10.5px;
+  color: var(--af-ink-3);
+  white-space: nowrap;
+}
+
+.muted.sm {
+  margin: 0;
+  font-size: 11.5px;
+}
+
 /* ---------------------------------------------------------------- 策略卡片 */
 .scards {
   display: grid;
@@ -3451,6 +3547,10 @@ onBeforeUnmount(stopPoll)
   font-size: 11.5px;
   color: var(--af-ink-3);
   line-height: 1.4;
+}
+
+.scard-rules {
+  margin-top: 2px;
 }
 
 .scard-metrics {

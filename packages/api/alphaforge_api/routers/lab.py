@@ -332,7 +332,10 @@ def overview(request: Request):
             "builtin": bool(item.get("builtin")),
             "spec": {k: item.get(k) for k in
                      ("weights", "filters", "sort", "top_n", "max_per_industry",
-                      "exclude_st")},
+                      "exclude_st", "time_stop", "stop_atr", "tp1_atr", "tp2_atr",
+                      "gap_band", "market_ma", "weak_participate", "allow_add",
+                      "pool_limit_min", "pool_limit_max", "sent_min_top",
+                      "gap_gate", "weak_huddle")},
             "generation": int(acc.get("generation") or 0) if acc else 0,
             "started": bool(acc),
             "paper": {

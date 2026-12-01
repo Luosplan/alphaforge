@@ -16,6 +16,7 @@ import { api } from '@/api'
 import { useAppStore } from '@/stores/app'
 import type { Condition, FieldMeta, Strategy, StrategyPayload } from '@/types'
 import ConditionBuilder from '@/components/ConditionBuilder.vue'
+import { sliderTone } from '@/utils/strategyLang'
 
 const props = defineProps<{
   modelValue: boolean
@@ -71,10 +72,12 @@ const addableWeights = computed(() => weightable.value.filter((f) => !(f.key in 
 const modeHint = computed(() => {
   const hasW = Object.keys(form.weights).length > 0
   const hasF = form.filters.length > 0
-  if (hasW && hasF) return { text: '混合模式：先按条件过滤，再在结果内多因子打分排序', tone: 'brand' }
-  if (hasW) return { text: '多因子模式：全池按权重打分，条件为空', tone: 'brand' }
-  if (hasF) return { text: '条件模式：命中条件即入选，按涨跌幅兜底排序', tone: 'brand' }
-  return { text: '还没设置权重和条件，运行后会得到一份按涨跌幅排序的清单', tone: 'warn' }
+  if (hasW && hasF) {
+    return { text: '会先按下面条件筛一遍，再在剩下的票里按「看重程度」打分排序', tone: 'brand' }
+  }
+  if (hasW) return { text: '不设硬门槛：全市场按你标的看重程度打分，取前面几名', tone: 'brand' }
+  if (hasF) return { text: '只按条件筛：符合的就入选，再按今日涨跌幅排个序', tone: 'brand' }
+  return { text: '还没设条件也没标看重项，跑出来只会是一份涨跌幅排行', tone: 'warn' }
 })
 
 function reset() {
@@ -153,12 +156,11 @@ async function save() {
     <template #header>
       <div class="ed-head">
         <span class="ed-title">{{ editing ? (isBuiltin ? '另存为副本' : '编辑策略') : '新建策略' }}</span>
-        <span class="ed-sub">权重 · 条件 · 排序 · 分散规则</span>
+        <span class="ed-sub">想买什么样的票 · 更看重什么 · 一次拿几只</span>
       </div>
     </template>
 
     <div class="body">
-      <!-- 基本信息 -->
       <section class="block">
         <label class="field">
           <span class="k">策略名称</span>
@@ -166,21 +168,29 @@ async function save() {
         </label>
         <label class="field">
           <span class="k">一句话说明</span>
-          <el-input v-model="form.desc" maxlength="40" placeholder="这套策略想抓什么，写给自己看" />
+          <el-input v-model="form.desc" maxlength="48" placeholder="这套策略想抓什么，写给自己看" />
         </label>
         <p class="mode-hint" :class="modeHint.tone">{{ modeHint.text }}</p>
-        <p v-if="isBuiltin" class="builtin-tip">内置策略不可直接修改，保存会生成一份可编辑的副本。</p>
+        <p v-if="isBuiltin" class="builtin-tip">内置策略不能直接改，保存会生成一份可编辑的副本。</p>
       </section>
 
-      <!-- 因子权重 -->
       <section class="block">
         <header class="block-head">
-          <span class="block-title">因子权重</span>
+          <span class="block-title">必须满足的条件</span>
+          <span class="block-sub">下面每一条都要过关</span>
+        </header>
+        <ConditionBuilder v-model="form.filters" :fields="fields" />
+      </section>
+
+      <section class="block">
+        <header class="block-head">
+          <span class="block-title">更看重什么</span>
           <el-select
             class="add-factor"
             size="small"
-            placeholder="添加因子"
+            placeholder="添加一项"
             :model-value="''"
+            filterable
             @change="addWeight"
           >
             <el-option v-for="f in addableWeights" :key="f.key" :label="f.label" :value="f.key">
@@ -191,9 +201,10 @@ async function save() {
             </el-option>
           </el-select>
         </header>
+        <p class="block-tip">滑杆越重，排序时越偏向这项。可只设条件、不设看重项。</p>
 
         <div v-if="!weightRows.length" class="empty">
-          未选因子。只设条件时，命中的标的按涨跌幅排序。
+          还没标看重项。若只设了条件，符合的票会按今日涨跌幅排序。
         </div>
 
         <div v-for="row in weightRows" :key="row.key" class="wrow">
@@ -211,53 +222,43 @@ async function save() {
             class="wslider"
             @update:model-value="(v: number | number[]) => setWeight(row.key, v)"
           />
-          <span class="wval num">{{ row.value.toFixed(1) }}</span>
-          <button class="wdel" type="button" title="移除因子" @click="dropWeight(row.key)">
+          <span class="wval">{{ sliderTone(row.value) }}</span>
+          <button class="wdel" type="button" title="移除" @click="dropWeight(row.key)">
             <el-icon><Close /></el-icon>
           </button>
         </div>
       </section>
 
-      <!-- 筛选条件 -->
       <section class="block">
         <header class="block-head">
-          <span class="block-title">筛选条件</span>
-          <span class="block-sub">命中全部条件才入选</span>
-        </header>
-        <ConditionBuilder v-model="form.filters" :fields="fields" />
-      </section>
-
-      <!-- 排序与约束 -->
-      <section class="block">
-        <header class="block-head">
-          <span class="block-title">排序与约束</span>
+          <span class="block-title">一次拿几只 · 怎么排</span>
         </header>
         <div class="grid2">
           <label class="field">
-            <span class="k">排序字段</span>
-            <el-select v-model="form.sortBy" size="small" clearable placeholder="不指定">
+            <span class="k">额外排序（可空）</span>
+            <el-select v-model="form.sortBy" size="small" clearable placeholder="默认按综合分 / 涨跌幅">
               <el-option v-for="f in numeric" :key="f.key" :label="f.label" :value="f.key" />
             </el-select>
           </label>
           <label class="field">
-            <span class="k">方向</span>
+            <span class="k">排法</span>
             <el-radio-group v-model="form.sortDesc" size="small">
-              <el-radio-button :value="true">降序</el-radio-button>
-              <el-radio-button :value="false">升序</el-radio-button>
+              <el-radio-button :value="true">大的在前</el-radio-button>
+              <el-radio-button :value="false">小的在前</el-radio-button>
             </el-radio-group>
           </label>
           <label class="field">
-            <span class="k">入选数量</span>
+            <span class="k">最多同时拿几只</span>
             <el-input-number v-model="form.top_n" :min="1" :max="40" size="small" :controls="false" />
           </label>
           <label class="field">
-            <span class="k">同行业上限</span>
+            <span class="k">同一行业最多几只</span>
             <el-input-number v-model="form.max_per_industry" :min="1" :max="10" size="small" :controls="false" />
           </label>
         </div>
         <label class="switch-row">
           <el-switch v-model="form.exclude_st" size="small" />
-          <span>排除 ST（条件里显式提到 ST 时不受此限制）</span>
+          <span>自动排除 ST（条件里写明要 ST 时除外）</span>
         </label>
       </section>
     </div>
@@ -320,6 +321,13 @@ async function save() {
 .block-sub {
   font-size: 10.5px;
   color: var(--af-ink-4);
+}
+
+.block-tip {
+  margin: -2px 0 0;
+  font-size: 11px;
+  color: var(--af-ink-3);
+  line-height: 1.45;
 }
 
 .field {
@@ -404,9 +412,10 @@ async function save() {
 }
 
 .wval {
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--af-ink-2);
   text-align: right;
+  white-space: nowrap;
 }
 
 .wdel {

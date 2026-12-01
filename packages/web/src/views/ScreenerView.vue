@@ -33,9 +33,9 @@ import StrategyEditor from '@/components/StrategyEditor.vue'
 type Mode = 'factor' | 'ai' | 'filter'
 
 const MODES: Array<{ key: Mode; label: string; hint: string }> = [
-  { key: 'factor', label: '多因子', hint: '用已存策略的权重打分排序' },
-  { key: 'ai', label: 'AI 问股', hint: '用一句话描述选股条件' },
-  { key: 'filter', label: '条件筛选', hint: '手工组合筛选条件' },
+  { key: 'factor', label: '按策略选', hint: '用已存策略的「更看重什么」打分排序' },
+  { key: 'ai', label: '一句话选股', hint: '用白话描述想买什么样的票' },
+  { key: 'filter', label: '条件筛选', hint: '一条条勾选门槛' },
 ]
 
 /* ------------------------------------------------------------ 状态 */
@@ -493,7 +493,7 @@ onMounted(async () => {
           </div>
         </div>
 
-        <div class="list-note">{{ result?.rank_hint || '综合分为各因子 Z 值加权和 ×100。' }}</div>
+        <div class="list-note">{{ result?.rank_hint || '分数越高越符合你标的看重项。' }}</div>
       </section>
 
       <section class="panel detail" :class="{ open: detailOpen }" v-if="selected">
@@ -550,7 +550,7 @@ onMounted(async () => {
           </template>
 
           <template v-if="selected.factors.length">
-            <div class="block-title">因子贡献拆解</div>
+            <div class="block-title">为什么排到这里</div>
             <FactorBars :factors="selected.factors" />
           </template>
 
@@ -569,7 +569,7 @@ onMounted(async () => {
           </div>
 
           <template v-if="selected.factors.length">
-            <div class="block-title">因子权重</div>
+            <div class="block-title">更看重什么</div>
             <div class="weights">
               <div v-for="f in selected.factors" :key="f.key" class="w">
                 <span class="w-label">{{ f.label }}</span>

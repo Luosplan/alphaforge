@@ -62,7 +62,7 @@ STRATEGIES: list[dict] = [
     {
         "id": "daban",
         "name": "打板",
-        "desc": "今日涨停池只做 1~2 板取前 1，情绪≥2，持有 3 日，高开 1%~5% 且量比≥1.2",
+        "desc": "只买今天涨停、同板块有跟风的 1～2 板；明天高开 1%～5% 才进，大约拿 3 天",
         # 权重只做排序，不做准入：买什么由 filters（涨停池）与连板区间定义。
         #
         # `volratio` 从权重里摘掉，只保留 filters 里的 `>= 1.2` 门槛。它作为加分项
@@ -152,7 +152,7 @@ STRATEGIES: list[dict] = [
     {
         "id": "second",
         "name": "一进二",
-        "desc": "昨日首板取前 1，情绪≥2、持有 6 日；高开 1.2%~5% 且量比≥1.2 打二板",
+        "desc": "专打昨天首板、今天冲二板：明天高开 1.2%～5% 才买，大约拿 6 天",
         # max_weight=0.52 + stop=1.1：80 日模拟盘收益 +6.6→+7.9，胜率不变，回撤约 23%。
         "weights": {"ind_limit_cnt": 0.32, "volratio": 0.26,
                     "ind_strength": 0.26, "ind_rank_pct": 0.16},
@@ -192,7 +192,7 @@ STRATEGIES: list[dict] = [
     {
         "id": "trend",
         "name": "波段",
-        "desc": "中期动量 + 量能放大，mom5≤9 / mom20≥12，取前 2，持有 3~8 天",
+        "desc": "近一个月明显走强、放量站上均线，但近 5 日别涨太猛；同时拿 2 只，约 3～8 天",
         "weights": {"mom20": 0.33, "mom60": 0.25, "dist_high": 0.22,
                     "volratio": 0.13, "vol20": 0.07},
         "filters": [
@@ -241,7 +241,7 @@ STRATEGIES: list[dict] = [
     {
         "id": "dayvol",
         "name": "日波",
-        "desc": "高振幅红盘回流：振幅 3%~10%，主力净流入>0.5%，持仓 2 日，取前 1",
+        "desc": "振幅够大、当天收绿但主力还在买：吃两天回流，不追涨停，一次只拿 1 只",
         # mainflow>0.5：模拟盘胜率 73→82、收益 +24%→+32%（截面噪声仍在，但纸面有效）。
         "weights": {"mainflow": 0.30, "volratio": 0.35, "amp5": 0.20, "mom20": 0.15},
         "filters": [
@@ -796,9 +796,9 @@ def _entry_rule(cfg: dict) -> str:
 
 def _rank_hint(sort_cfg: dict, implied: bool) -> str:
     if sort_cfg["by"] == "score":
-        return "按综合得分（因子 Z 值加权 ×100）降序"
+        return "按「更看重什么」综合打分，分高的排前面"
     label = FIELD_MAP[sort_cfg["by"]].label if sort_cfg["by"] in FIELD_MAP else sort_cfg.get("label", "")
-    direction = "降序" if sort_cfg.get("desc", True) else "升序"
+    direction = "从大到小" if sort_cfg.get("desc", True) else "从小到大"
     prefix = "未指定排序，默认按" if implied else "按"
     return f"{prefix}{label}{direction}"
 

@@ -1140,6 +1140,19 @@ export interface LabStrategyRow {
     top_n: number
     max_per_industry: number
     exclude_st: boolean
+    time_stop?: number
+    stop_atr?: number
+    tp1_atr?: number
+    tp2_atr?: number
+    gap_band?: number[] | null
+    market_ma?: number
+    weak_participate?: boolean
+    allow_add?: boolean
+    pool_limit_min?: number
+    pool_limit_max?: number
+    sent_min_top?: number
+    gap_gate?: boolean
+    weak_huddle?: boolean
   }
   generation: number
   started: boolean

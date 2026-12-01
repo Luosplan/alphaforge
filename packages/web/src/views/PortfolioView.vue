@@ -583,29 +583,6 @@ watch(
   line-height: 1.35;
 }
 
-.cell-time {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  line-height: 1.35;
-}
-
-.cell-time .sub {
-  margin-left: 0;
-}
-
-.cell-px {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  line-height: 1.35;
-}
-
-.cell-px .sub {
-  margin-left: 0;
-  font-weight: 600;
-}
-
 .cn {
   font-size: 13px;
   font-weight: 600;

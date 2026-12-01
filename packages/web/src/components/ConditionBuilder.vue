@@ -23,7 +23,15 @@ const props = withDefaults(
 
 const emit = defineEmits<{ (e: 'update:modelValue', value: Condition[]): void }>()
 
-const OP_TEXT: Record<string, string> = { '>': '>', '>=': '≥', '<': '<', '<=': '≤', '=': '=', '!=': '≠' }
+const OP_TEXT: Record<string, string> = {
+  '>': '大于',
+  '>=': '至少',
+  '<': '小于',
+  '<=': '至多',
+  '=': '等于',
+  '!=': '不是',
+  between: '介于',
+}
 
 /* 组节点：一条条件里套一组条件，value 是子条件数组。只有后端会产出，
    构造器不提供新增入口——但复制、另存会剥掉 label，本地得自己摊开。 */
@@ -111,9 +119,14 @@ function remove(index: number) {
 <template>
   <div class="builder">
     <div v-if="!compact" class="add-row">
-      <el-select v-model="fieldKey" class="f-field" placeholder="选择指标" filterable size="small">
+      <el-select v-model="fieldKey" class="f-field" placeholder="选一个条件" filterable size="small">
         <el-option-group v-for="g in grouped" :key="g.group" :label="g.group">
-          <el-option v-for="f in g.items" :key="f.key" :label="f.label" :value="f.key" />
+          <el-option v-for="f in g.items" :key="f.key" :label="f.label" :value="f.key">
+            <div class="opt">
+              <span>{{ f.label }}</span>
+              <span class="opt-d">{{ f.desc }}</span>
+            </div>
+          </el-option>
         </el-option-group>
       </el-select>
 
@@ -125,22 +138,23 @@ function remove(index: number) {
         <template v-if="field.kind === 'num'">
           <div v-if="op === 'between'" class="f-range">
             <el-input-number v-model="range[0]" :controls="false" size="small" class="f-num" />
-            <span class="dash">–</span>
+            <span class="dash">～</span>
             <el-input-number v-model="range[1]" :controls="false" size="small" class="f-num" />
           </div>
           <el-input-number v-else v-model="num" :controls="false" size="small" class="f-num" />
           <span class="unit">{{ field.unit }}</span>
         </template>
 
-        <el-select v-else-if="field.kind === 'cat'" v-model="text" size="small" class="f-text">
+        <el-select v-else-if="field.kind === 'cat'" v-model="text" size="small" class="f-text" filterable>
           <el-option v-for="o in field.options" :key="o" :label="o" :value="o" />
         </el-select>
 
-        <el-switch v-else v-model="flag" size="small" active-text="是" inactive-text="否" />
+        <el-switch v-else v-model="flag" size="small" active-text="要" inactive-text="不要" />
       </template>
 
-      <el-button size="small" :disabled="!canAdd" @click="add">添加</el-button>
+      <el-button size="small" type="primary" plain :disabled="!canAdd" @click="add">加上</el-button>
     </div>
+    <p v-if="!compact && field?.desc" class="field-hint">{{ field.desc }}</p>
 
     <div class="chips">
       <span v-for="(c, i) in modelValue" :key="`${c.field}-${i}`" class="chip-cond">
@@ -149,7 +163,9 @@ function remove(index: number) {
           <el-icon><Close /></el-icon>
         </button>
       </span>
-      <span v-if="!modelValue.length" class="empty">暂无条件{{ compact ? '' : '，全部标的都参与打分' }}</span>
+      <span v-if="!modelValue.length" class="empty">
+        暂无硬门槛{{ compact ? '' : '——不设的话，全市场都可能被打分' }}
+      </span>
     </div>
   </div>
 </template>
@@ -173,7 +189,29 @@ function remove(index: number) {
 }
 
 .f-op {
-  width: 74px;
+  width: 88px;
+}
+
+.opt {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 0;
+  line-height: 1.25;
+}
+
+.opt-d {
+  font-size: 10.5px;
+  color: var(--af-ink-4);
+  max-width: 240px;
+  white-space: normal;
+}
+
+.field-hint {
+  margin: -2px 0 0;
+  font-size: 11px;
+  color: var(--af-ink-3);
+  line-height: 1.45;
 }
 
 .f-num {
