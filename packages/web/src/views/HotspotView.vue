@@ -7,10 +7,12 @@
  * 独立区块，而是每个板块上的一个标签——「启动了」还是「退潮了」脱离具体
  * 对象就没有意义。
  *
- * 主线与板块榜分开取数：主线只有一次上游请求（约 1 秒），板块榜要重算
- * 全市场日线（首次约 1 秒、冷库更久）。先到先渲染，不必互相等。
+ * 盘中与收盘是两套口径：盘中板块榜由全市场实时网格自算（只有「今日」一个
+ * 窗口，多日窗口要板块历史，得逐日累积），收盘后走日线聚合（1/3/5/10/20）。
+ * 页面必须把这两件事分开写清楚，否则用户看到 +4.65% 却标着「收盘」会以为
+ * 数据坏了。
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '@/api'
 import type { HotLines, HotSector, HotspotData, SectorStock } from '@/types'
@@ -28,8 +30,12 @@ const window = ref(5)
 // 行业视角留在页签里，需要看权重轮动时再切。
 const scope = ref<'all' | 'industry' | 'concept'>('concept')
 
+let timer: number | undefined
+
 async function load() {
-  loading.value = true
+  // 遮罩只在首屏给。后台每 15s 刷新一次，每次都盖一层 v-loading 会让整块
+  // 面板反复闪白，鼠标停在上面时看起来就像页面卡死了。
+  if (!data.value) loading.value = true
   try {
     data.value = await api.hotspot(window.value, 15)
   } finally {
@@ -38,7 +44,7 @@ async function load() {
 }
 
 async function loadLines() {
-  linesLoading.value = true
+  if (!lines.value) linesLoading.value = true
   try {
     lines.value = await api.hotlines(10)
   } finally {
@@ -52,6 +58,25 @@ function pick(w: number) {
   load()
 }
 
+/** 盘中 15s 一轮：板块榜是自算的，打的是本地网格，不需要节流上游 */
+function schedule() {
+  if (timer) globalThis.clearTimeout(timer)
+  const ms = data.value?.live ? 15_000 : 300_000
+  timer = globalThis.setTimeout(async () => {
+    if (document.visibilityState === 'visible') {
+      // 单轮失败不能把定时器链打断：一次超时之后页面就再也不刷新了，
+      // 表现是「数据停在那儿不动」，比报个错严重得多。
+      try {
+        await load()
+        await loadLines()
+      } catch {
+        /* 下一轮接着来 */
+      }
+    }
+    schedule()
+  }, ms)
+}
+
 const rows = computed<HotSector[]>(() => {
   if (!data.value) return []
   if (scope.value === 'industry') return data.value.industry
@@ -63,17 +88,26 @@ const rows = computed<HotSector[]>(() => {
 const linesLabel = computed(() => {
   const l = lines.value
   if (!l?.date) return ''
-  const closed = data.value?.trade_date === l.date
-  const head = `涨停原因聚类 · ${l.date} ${closed ? '收盘' : '盘中'}`
-  return l.total ? `${head} · 全市场 ${l.total} 家涨停` : head
+  const head = `涨停原因聚类 · ${l.date} ${data.value?.live ? '盘中' : '收盘'}`
+  // 这里数的是同花顺涨停池，和上面宽度条自算的涨停家数不是同一口径，
+  // 写「全市场」会让人以为是同一份名单在自相矛盾。
+  return l.total ? `${head} · ${l.total} 家已归因` : head
 })
 
 /** 概念板块刚建库时只有一个快照，多窗口涨幅全是 null，要明说而不是显示 0 */
 const conceptHint = computed(() => {
+  if (data.value?.live) return ''
   const d = data.value?.concept_days ?? 0
   if (d <= 0) return '概念板块还没同步，先跑一次同步'
   if (d < 3) return `概念板块只攒了 ${d} 天快照，多窗口涨幅会逐步出现`
   return ''
+})
+
+/** 板块榜标题右下角那句：盘中给快照时间，收盘给交易日 */
+const boardLabel = computed(() => {
+  const d = data.value
+  if (!d?.trade_date) return ''
+  return d.live ? `盘中实时 ${d.as_of || ''}` : `${d.trade_date} 收盘`
 })
 
 const breadth = computed(() => data.value?.breadth)
@@ -168,13 +202,18 @@ function explain(r: HotSector): string {
   parts.push(`红盘 ${r.adv_ratio}%（${r.up}/${r.count}）`)
   if (r.limit_up) parts.push(`涨停 ${r.limit_up} 家`)
   if (r.streak) parts.push(`连涨 ${r.streak} 天`)
-  parts.push(`相位 ${r.phase}`, `热度 ${r.heat.toFixed(0)}`)
+  if (r.phase) parts.push(`相位 ${r.phase}`)
+  parts.push(`热度 ${r.heat.toFixed(0)}`)
   return parts.join(' · ')
 }
 
-onMounted(() => {
-  loadLines()
-  load()
+onMounted(async () => {
+  await loadLines()
+  await load()
+  schedule()
+})
+onBeforeUnmount(() => {
+  if (timer) globalThis.clearTimeout(timer)
 })
 </script>
 
@@ -186,8 +225,10 @@ onMounted(() => {
         <div class="panel-head">
           <div class="panel-title">
             市场热点
-            <span class="panel-sub">{{ data.trade_date }} 收盘</span>
+            <span class="panel-sub">{{ boardLabel }}</span>
           </div>
+          <!-- 盘中多窗口同样可用：板块级历史是空的，但个股日线齐全，
+               窗口涨幅用「实时价 / N 个交易日前收盘价」逐票算再按市值加权 -->
           <div class="seg" role="tablist">
             <button
               v-for="w in WINDOWS"
@@ -337,7 +378,7 @@ onMounted(() => {
                 {{ r.rel_pct === null || r.rel_pct === undefined ? '—' : (r.rel_pct > 0 ? '+' : '') + r.rel_pct.toFixed(1) }}
               </span>
               <span class="ta-r num dim">{{ r.adv_ratio.toFixed(0) }}%</span>
-              <span class="phase" :class="phaseClass(r.phase)">{{ r.phase }}</span>
+              <span class="phase" :class="phaseClass(r.phase)">{{ r.phase || '—' }}</span>
               <span class="heat">
                 <i :style="{ width: heatWidth(r.heat) }"></i>
                 <b>{{ r.heat.toFixed(0) }}</b>
@@ -353,7 +394,7 @@ onMounted(() => {
               {{ picked ? picked.name : '龙头' }}
               <span class="panel-sub">
                 <template v-if="picked">
-                  {{ stockTotal }} 只<template v-if="stockDate"> · {{ fmtDate(stockDate) }} 收盘</template>
+                  {{ stockTotal }} 只<template v-if="stockDate"> · {{ data?.live ? '实时' : fmtDate(stockDate) + ' 收盘' }}</template>
                 </template>
                 <template v-else>
                   {{ data.leaders.local ? '上游限频，按日线回溯连板' : '按连板、封单、首封时间打分' }}
@@ -417,8 +458,17 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/*
+ * 高度由 MarketShell 的 `.body > * { flex: 1; min-height: 0 }` 锁定，而
+ * `.body` 本身是 overflow:hidden——所以页面**必须自己滚**，否则「今日主线 +
+ * 板块强度 + 龙头」三块内容一超屏就被裁掉，鼠标滚轮完全没反应（实测 1440
+ * 高 900 时裁掉 562px）。这与项目「分区独立滚动」的约定一致。
+ */
 .page {
-  min-height: 420px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 .section-gap {
   margin-top: 16px;

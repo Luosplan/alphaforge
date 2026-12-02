@@ -2,25 +2,36 @@
 /**
  * 短线异动：盘中谁在突然拉升、谁跌停、谁有快速大单顶起来。
  *
- * 板块优先：热门行业/概念成分 → 1s hq 差分；大单约 8s 取逐笔近似。
+ * 扫描在后台常驻跑（15s 全市场网格 + 1s 差分），页面只是取结果——离开这一页
+ * 也照样在记，所以「今日流水」里能看到你回来之前的那些拉升。
  * 前端盘中 1s 轮询，休市降到 2 分钟。点行进个股页看分时/成交。
  */
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '@/api'
-import type { AnomalyBoard, AnomalyItem } from '@/types'
+import type { AnomalyBoard, AnomalyEvent, AnomalyItem } from '@/types'
 import { useAppStore } from '@/stores/app'
-import { fmtPct, toneOf } from '@/utils/format'
+import { boardClass, fmtPct, toneOf } from '@/utils/format'
 
-type Kind = 'all' | 'surge' | 'limit_down' | 'large_buy'
+type Kind = 'all' | 'surge' | 'limit_down' | 'large_buy' | 'history'
+
+/** 流水里的一条：多一个发生时间，其余字段与实时条目同形 */
+type Row = AnomalyItem & { at?: string }
 
 const router = useRouter()
 const store = useAppStore()
 const loading = ref(true)
 const data = ref<AnomalyBoard | null>(null)
 const kind = ref<Kind>('all')
+const table = ref()
 let timer: number | undefined
 let seq = 0
+
+// 涨幅列在跌停档不可排序，但排序状态是表格自己的：不清掉会留下一张
+// 「没有箭头却被排过序」的跌停表
+watch(kind, (k) => {
+  if (k === 'limit_down') table.value?.clearSort()
+})
 
 const tabs = computed(() => {
   const s = data.value?.summary
@@ -29,10 +40,12 @@ const tabs = computed(() => {
     { kind: 'surge' as Kind, label: '异动拉升', count: s?.surge ?? 0 },
     { kind: 'large_buy' as Kind, label: '快速大单', count: s?.large_buy ?? 0 },
     { kind: 'limit_down' as Kind, label: '跌停', count: s?.limit_down ?? 0 },
+    { kind: 'history' as Kind, label: '今日流水', count: data.value?.history?.length ?? 0 },
   ]
 })
 
-const rows = computed<AnomalyItem[]>(() => {
+const rows = computed<Row[]>(() => {
+  if (kind.value === 'history') return (data.value?.history ?? []) as AnomalyEvent[]
   const items = data.value?.items ?? []
   if (kind.value === 'all') return items
   return items.filter((x) => x.kind === kind.value)
@@ -99,8 +112,11 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <p class="hint">
-        板块→个股 · 热门约 {{ data?.scan_gap || 1 }}s 刷新
-        · 板块发现约 {{ data?.discover_gap || 12 }}s
+        全市场网格 {{ data?.grid_size || 0 }} 只 / 每 {{ data?.grid_gap || 15 }}s
+        · 个股差分每 {{ data?.scan_gap || 1 }}s
+        <template v-if="data?.scanner">
+          · 常驻扫描{{ data.scanner.running ? '运行中' : '未启动' }}
+        </template>
         · 快速大单为逐笔近似
       </p>
       <div v-if="data?.sectors?.length" class="sector-chips">
@@ -122,19 +138,30 @@ onBeforeUnmount(() => {
           {{ t.label }}
           <span class="n num">{{ t.count }}</span>
         </button>
+        <span v-if="data?.grid_ts" class="grid-ts">网格 {{ data.grid_ts }}</span>
         <button type="button" class="btab refresh" @click="load(true)">刷新</button>
       </div>
     </header>
 
     <section class="panel list-panel">
       <div class="table-wrap" v-if="rows.length">
-        <el-table :data="rows" size="small" style="width: 100%" height="100%">
-          <el-table-column label="标的" :min-width="store.isMobile ? 108 : 150">
+        <el-table ref="table" :data="rows" size="small" style="width: 100%" height="100%">
+          <el-table-column label="标的" :min-width="store.isMobile ? 116 : 168">
             <template #default="{ row }">
               <button class="ident" type="button" @click="openStock(row.code)">
-                <span class="cn">{{ row.name }}</span>
+                <span class="nm">
+                  <span class="btag" :class="boardClass(row.board_tag)" :title="row.board_name">
+                    {{ row.board_tag }}
+                  </span>
+                  <span class="cn">{{ row.name }}</span>
+                </span>
                 <span class="cc num">{{ row.code }}</span>
               </button>
+            </template>
+          </el-table-column>
+          <el-table-column v-if="kind === 'history'" label="时间" width="78" align="center">
+            <template #default="{ row }">
+              <span class="num dim">{{ row.at || '—' }}</span>
             </template>
           </el-table-column>
           <el-table-column label="类型" :width="store.isMobile ? 84 : 96" align="center">
@@ -152,7 +179,15 @@ onBeforeUnmount(() => {
             min-width="88"
             show-overflow-tooltip
           />
-          <el-table-column label="涨幅" :width="store.isMobile ? 72 : 80" align="right">
+          <!-- 跌停档涨幅全一样，排序没有信息量，索性不给箭头 -->
+          <el-table-column
+            label="涨幅"
+            prop="change_pct"
+            :sortable="kind !== 'limit_down'"
+            :sort-orders="['descending', 'ascending', null]"
+            :width="store.isMobile ? 72 : 80"
+            align="right"
+          >
             <template #default="{ row }">
               <span class="num" :class="toneOf(row.change_pct)">{{ fmtPct(row.change_pct) }}</span>
             </template>
@@ -176,7 +211,8 @@ onBeforeUnmount(() => {
       </div>
       <div v-else class="empty">
         <template v-if="!data?.live">休市时段异动较少，跌停池仍可看；开盘后自动扫描</template>
-        <template v-else>这一档暂时没有异动</template>
+        <template v-else-if="kind === 'history'">今天还没有记录到异动</template>
+        <template v-else>这一档暂时没有异动；「今日流水」里有开盘以来的记录</template>
       </div>
     </section>
   </div>
@@ -225,6 +261,13 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 11px;
   color: var(--af-ink-3);
+}
+/* 网格时间是「这份数据有多新」的证据，靠右与刷新按钮同一条线 */
+.grid-ts {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--af-ink-4);
+  font-variant-numeric: tabular-nums;
 }
 .sector-chips {
   display: flex;
@@ -336,10 +379,21 @@ onBeforeUnmount(() => {
   color: var(--af-brand);
 }
 
+.nm {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
 .cn {
   font-size: 13px;
   font-weight: 600;
   color: var(--af-ink);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .cc {

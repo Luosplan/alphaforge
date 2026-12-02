@@ -188,6 +188,9 @@ def sector_stocks(request: Request,
                   key: str = Query(..., description="行业用板块名，概念用 gn_xxx 代码"),
                   limit: int = Query(40, ge=5, le=200)):
     """板块成分股的当日行情，按涨幅降序。热点页点左侧榜单时用它填右栏。"""
+    live = market().live_sector_stocks(kind, key, limit)
+    if live is not None:
+        return ok(live)
     return ok(market().repo.sector_stocks(kind, key, limit))
 
 

@@ -1,13 +1,20 @@
 """短线异动：拉升 / 跌停 / 快速大单。
 
-发现路径按「板块 → 个股」，不再扫全 A：
+发现路径改成「全市场网格 → 个股」，与最初的「板块 → 个股」相反：
 
-1. **热门板块** —— 涨停池行业 + 当日行业涨幅/资金 + 炒作主线匹配概念
-2. **成分股** —— 行业走本地库；概念走新浪 `node_top`（一页涨幅榜，百毫秒级）
-3. **热门票 hq** —— 约 1s 差分，真正的秒级拉升
-4. **跌停 / 大单** —— 跌停池；大单只对拉升候选取逐笔（约 8s）
+1. **全市场网格** —— 每股 15s 一次全 A 实时报价（`sina.realtime` 按 800 分块，
+   7 个请求约 2s）。它同时解决两件事：今天谁在涨（选盯盘池）、谁刚跳了一下
+   （15s 粒度的 Δ）。
+2. **盯盘池** —— 网格里涨幅前 130 + 成交额前 90 + 今日涨停 + 自选，取 1s 差分，
+   这才是秒级的「突然拉升」。
+3. **多窗口判定** —— 1s / 30s / 60s / 120s 四个窗口同时看。只比相邻两帧（1s）
+   的话，三分钟匀速拉 5% 这种最典型的快速拉升永远触发不了。
+4. **后台常驻** —— 扫描跑在自己的线程里，不依赖前端是否打开异动页；命中的
+   事件进环形缓冲，页面打开时能回看「刚才拉了什么」。
 
-全 A 56 页快照留给日频同步，不进异动热路径。
+为什么不再按板块发现：板块榜只有东财 `push2` 给，那个接口 8 连就整机拉黑，
+按板块拉完成股再差分是不可持续的；而全市场网格本身就是全覆盖，选出来的
+池子只会比「几个热门板块的成分股」更全。
 """
 
 from __future__ import annotations
@@ -19,31 +26,38 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
 from alphaforge_core.market_session import is_live, label as session_label, session_state
-from alphaforge_core.universe import pc
+from alphaforge_core.universe import board_of, exchange_of, pc
 
-from . import hotspot
+from . import hotspot, livegrid
+from .profile import board_full, board_tag
 
-_BASE: deque[tuple[float, dict[str, dict]]] = deque(maxlen=2)
-_LIVE: deque[tuple[float, dict[str, dict]]] = deque(maxlen=6)
+_LIVE_GAP = 1.0          # 个股 hq 差分间隔
+_GRID_GAP = livegrid.GAP  # 全市场网格间隔
+_RESULT_TTL = 0.5
+_LARGE_GAP = 20.0        # 逐笔大单：推 push2，间隔必须放宽
+_LIVE_UNIVERSE = 240
+_LIVE_HISTORY = 360      # 1s 一帧 × 360 = 6 分钟，够算 120s 累计涨幅
+
+_WINDOWS = (1, 30, 60, 120)
+# 各窗口的最小涨幅（%）与最小成交额增量（元）。150s 拉 3% 才是「快速拉升」，
+# 原来按 0.12%/s 折算等于 7.2%/分钟，只有一秒跳水的票能命中。
+_MOVE = {1: 0.35, 30: 1.0, 60: 1.5, 120: 2.2}
+_MIN_AMT = {1: 3e5, 30: 5e5, 60: 8e5, 120: 1e6}
+
+_LIVE: deque[tuple[float, dict[str, dict]]] = deque(maxlen=_LIVE_HISTORY)
+_EVENTS: deque[dict] = deque(maxlen=400)
 _LOCK = threading.Lock()
 
-_DISCOVER_GAP = 12.0
-_LIVE_GAP = 1.0
-_RESULT_TTL = 0.5
-_LARGE_GAP = 8.0
-_LIVE_UNIVERSE = 160
-
-_last_discover = 0.0
 _last_live = 0.0
 _last_large = 0.0
-_discovering = False
 _live_busy = False
 _cached: tuple[float, dict] | None = None
 _large_cache: list[dict] = []
-_watch: set[str] = set()
-_hot_sectors: list[dict] = []  # UI 可见：本轮盯了哪些板块
+_hot_sectors: list[dict] = []
+_scanner: threading.Thread | None = None
+_scan_stat = {"ticks": 0, "events": 0, "error": ""}
 
-_TICK_CANDIDATES = 8
+_TICK_CANDIDATES = 4
 _LARGE_AMT = 500_000.0
 _SURGE_LIMIT = 40
 _DOWN_LIMIT = 40
@@ -53,205 +67,27 @@ def _now() -> dt.datetime:
     return dt.datetime.now()
 
 
-def _row_from_factor(it: dict, industry: str = "") -> dict:
-    return {
-        "code": it["code"],
-        "name": it.get("name") or it["code"],
-        "is_st": 0,
-        "price": 0.0,
-        "prev_close": 0.0,
-        "change_pct": float(it.get("change_pct") or 0),
-        "amount": float(it.get("amount") or 0) * 1e8,  # factor 是亿元
-        "volume": 0.0,
-        "turnover": 0.0,
-        "industry": industry or it.get("industry") or "",
-    }
+def _grid_rows() -> dict[str, dict]:
+    return livegrid.rows()
 
 
-def _match_concepts(repo, names: list[str], limit: int = 6) -> list[tuple[str, str]]:
-    """题材名 → 概念板块 `(code, name)`。子串双向匹配。"""
-    smap = repo.sector_map("concept")
-    hits: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    keys = [n.strip() for n in names if n and n.strip()]
-    for code, name in smap.items():
-        for key in keys:
-            if key in name or name in key:
-                if code not in seen:
-                    seen.add(code)
-                    hits.append((code, name))
-                break
-        if len(hits) >= limit:
-            break
-    return hits
+def _pick_universe(grid: dict[str, dict]) -> list[str]:
+    """盯盘池：今天涨得最多的 + 成交额最大的，各取一段。
 
-
-def _seed_sectors(engine) -> tuple[list[str], list[tuple[str, str]], list[dict]]:
-    """热门行业名、概念 `(code,name)`、涨停票。"""
-    repo = engine.repo
-    as_of = (
-        engine.trade_date.isoformat()
-        if getattr(engine, "trade_date", None)
-        else _now().date().isoformat()
-    )
-    pool = hotspot._pool(engine, as_of)
-    ups = pool.get("up") or []
-
-    industries: list[str] = []
-    seen_ind: set[str] = set()
-    for r in ups:
-        ind = (r.get("industry") or "").strip()
-        if ind and ind not in seen_ind:
-            seen_ind.add(ind)
-            industries.append(ind)
-
-    try:
-        flows = repo.industry_flow(as_of) or []
-    except Exception:  # noqa: BLE001
-        flows = []
-    for r in sorted(flows, key=lambda x: float(x.get("change_pct") or 0), reverse=True)[:10]:
-        name = (r.get("name") or "").strip()
-        if name and name not in seen_ind and name != "其他":
-            seen_ind.add(name)
-            industries.append(name)
-
-    theme_names: list[str] = []
-    try:
-        lines = hotspot.lines(engine, limit=8)
-        for it in lines.get("items") or []:
-            theme_names.append(str(it.get("name") or ""))
-            for leader in it.get("leaders") or []:
-                # 龙头本身也进池
-                pass
-    except Exception:  # noqa: BLE001
-        lines = {"items": []}
-
-    concepts = _match_concepts(repo, theme_names, limit=6)
-    # 主题匹配不到时：用涨停行业名再撞一遍概念
-    if len(concepts) < 3:
-        extra = _match_concepts(repo, industries[:8], limit=6)
-        have = {c for c, _ in concepts}
-        for c, n in extra:
-            if c not in have:
-                concepts.append((c, n))
-            if len(concepts) >= 6:
-                break
-
-    return industries[:8], concepts[:6], ups
-
-
-def _discover(engine, *, force: bool = False) -> None:
-    """板块优先发现：行业成分（库）+ 概念涨幅榜（新浪一页）+ 涨停票。"""
-    global _last_discover, _discovering, _hot_sectors
-    with _LOCK:
-        now = time.time()
-        if _discovering:
-            return
-        if not force and _BASE and now - _last_discover < _DISCOVER_GAP:
-            return
-        _discovering = True
-
-    try:
-        from alphaforge_data.sources import sina
-
-        industries, concepts, ups = _seed_sectors(engine)
-        bag: dict[str, dict] = {}
-        hot: list[dict] = []
-
-        for ind in industries:
-            try:
-                pack = engine.repo.sector_stocks("industry", ind, limit=18)
-            except Exception:  # noqa: BLE001
-                continue
-            n = 0
-            for it in pack.get("items") or []:
-                code = it.get("code")
-                if not code or code in bag:
-                    continue
-                bag[code] = _row_from_factor(it, industry=ind)
-                n += 1
-            if n:
-                hot.append({"kind": "industry", "key": ind, "name": ind, "count": n})
-
-        def _fetch_concept(item: tuple[str, str]) -> tuple[str, str, list[dict]]:
-            code, name = item
-            try:
-                rows = sina.node_top(code, limit=40)
-            except Exception:  # noqa: BLE001
-                rows = []
-            return code, name, rows
-
-        if concepts:
-            with ThreadPoolExecutor(max_workers=min(6, len(concepts))) as pool:
-                for code, name, rows in pool.map(_fetch_concept, concepts):
-                    n = 0
-                    for r in rows:
-                        c = r.get("code")
-                        if not c:
-                            continue
-                        r = dict(r)
-                        r["industry"] = r.get("industry") or name
-                        bag[c] = r
-                        n += 1
-                    if n:
-                        hot.append({"kind": "concept", "key": code, "name": name, "count": n})
-
-        for r in ups:
-            code = r.get("code")
-            if not code or code in bag:
-                continue
-            bag[code] = {
-                "code": code,
-                "name": r.get("name") or code,
-                "is_st": 0,
-                "price": float(r.get("price") or 0),
-                "prev_close": 0.0,
-                "change_pct": float(r.get("change_pct") or 0),
-                "amount": float(r.get("amount") or 0),
-                "volume": 0.0,
-                "turnover": float(r.get("turnover") or 0),
-                "industry": r.get("industry") or "",
-            }
-
-        with _LOCK:
-            watch = list(_watch)
-        for code in watch:
-            bag.setdefault(code, {
-                "code": code, "name": code, "is_st": 0, "price": 0.0,
-                "prev_close": 0.0, "change_pct": 0.0, "amount": 0.0,
-                "volume": 0.0, "turnover": 0.0, "industry": "",
-            })
-
-        if not bag:
-            return
-        with _LOCK:
-            _BASE.append((time.time(), bag))
-            _last_discover = time.time()
-            _hot_sectors = hot
-    finally:
-        with _LOCK:
-            _discovering = False
-
-
-def _pick_universe(base: dict[str, dict]) -> list[str]:
-    by_amt = sorted(base.values(), key=lambda r: float(r.get("amount") or 0), reverse=True)
-    by_pct = sorted(
-        (r for r in base.values() if abs(float(r.get("change_pct") or 0)) >= 2.5),
-        key=lambda r: abs(float(r.get("change_pct") or 0)),
-        reverse=True,
-    )
+    只按涨幅取会漏掉「大票刚启动」（涨幅还没进前列但成交额已经是全场第一），
+    只按成交额取又会漏掉小票的暴力拉升。两个维度都取一段，去重后封顶。
+    """
+    by_pct = sorted(grid.values(), key=lambda r: float(r.get("change_pct") or 0),
+                    reverse=True)
+    by_amt = sorted(grid.values(), key=lambda r: float(r.get("amount") or 0),
+                    reverse=True)
     codes: list[str] = []
     seen: set[str] = set()
-    for r in by_pct[:70] + by_amt[:90]:
+    for r in by_pct[:130] + by_amt[:90]:
         c = r.get("code")
         if c and c not in seen:
             seen.add(c)
             codes.append(c)
-    with _LOCK:
-        for c in _watch:
-            if c not in seen:
-                seen.add(c)
-                codes.append(c)
     return codes[:_LIVE_UNIVERSE]
 
 
@@ -282,21 +118,22 @@ def _refine_live(*, force: bool = False) -> None:
             return
         if not force and _LIVE and now - _last_live < _LIVE_GAP:
             return
-        base = _BASE[-1][1] if _BASE else {}
-        if not base:
+        grid = livegrid.rows()
+        if not grid:
             return
         _live_busy = True
-        universe = _pick_universe(base)
+        universe = _pick_universe(grid)
 
     try:
         from alphaforge_data.sources import sina
-        quotes = sina.realtime(universe)
+
+        quotes = sina.realtime(universe, chunk=120)
         bag: dict[str, dict] = {}
         for code in universe:
             q = quotes.get(code)
             if not q:
                 continue
-            bag[code] = _hq_to_row(code, q, base.get(code))
+            bag[code] = _hq_to_row(code, q, grid.get(code))
         if not bag:
             return
         with _LOCK:
@@ -312,54 +149,74 @@ def _live_frames() -> list[tuple[float, dict[str, dict]]]:
         return list(_LIVE)
 
 
-def _base_frames() -> list[tuple[float, dict[str, dict]]]:
-    with _LOCK:
-        return list(_BASE)
-
-
-def _surge_items(
-    frames: list[tuple[float, dict[str, dict]]],
-    umap: dict,
-    *,
-    window: float,
-) -> list[dict]:
+def _frame_before(frames: list[tuple[float, dict[str, dict]]],
+                  seconds: float) -> tuple[float, dict[str, dict]] | None:
+    """取 `seconds` 秒之前最接近的一帧。没有就返回 None，由调用方跳过该窗口。"""
     if not frames:
+        return None
+    pivot = frames[-1][0] - seconds
+    pick = None
+    for ts, bag in frames:
+        if ts <= pivot:
+            pick = (ts, bag)
+        else:
+            break
+    return pick
+
+
+def _surge_items(frames: list[tuple[float, dict[str, dict]]],
+                 umap: dict) -> list[dict]:
+    """多窗口拉升判定：1s / 30s / 60s / 120s。
+
+    只比相邻两帧（1s）是不够的。一只票三分钟匀速拉 5%，每一帧只涨
+    0.028%，按「每秒涨幅」算永远达不到阈值——而这就是盘中最常见的
+    快速拉升形态。反过来，四个窗口都按各自的阈值判，再用「每分钟涨幅」
+    归一（越短窗口的单位时间强度越高），取最强的那一档作为结论。
+    """
+    if len(frames) < 2:
         return []
     cur_ts, cur = frames[-1]
-    if len(frames) >= 2:
-        prev_ts, prev = frames[-2]
-        elapsed = max(cur_ts - prev_ts, 0.4)
-    else:
-        prev, elapsed = {}, window
+    refs: dict[int, dict[str, dict]] = {}
+    for w in _WINDOWS:
+        hit = _frame_before(frames, w)
+        if hit:
+            refs[w] = hit[1]
+    if not refs:
+        return []
 
     out: list[dict] = []
     for code, row in cur.items():
-        pct = float(row.get("change_pct") or 0)
         price = float(row.get("price") or 0)
-        amount = float(row.get("amount") or 0)
+        pct = float(row.get("change_pct") or 0)
         if price <= 0:
             continue
-        is_st = bool(row.get("is_st"))
-        limit = pc(code, is_st) * 100
-        if pct >= limit - 0.15:
+        # 已经封板的不算「正在拉升」，那是结果不是过程
+        if pct >= pc(code, bool(row.get("is_st"))) * 100 - 0.15:
             continue
 
-        prev_row = prev.get(code) or {}
-        prev_pct = float(prev_row.get("change_pct") or pct)
-        prev_amt = float(prev_row.get("amount") or amount)
-        d_pct = pct - prev_pct
-        d_amt = max(0.0, amount - prev_amt)
-        if not prev_row:
-            d_pct = max(0.0, pct - 4.0) * 0.25
-            d_amt = amount * 0.015
-
-        pace = d_pct / elapsed
-        if pace < 0.12 and not (pace >= 0.06 and d_amt >= 4e5):
-            if d_pct < 0.25 and not (d_pct >= 0.15 and d_amt >= 8e5):
+        best: tuple[float, int, float, float] | None = None
+        for w, ref in refs.items():
+            prev = ref.get(code)
+            if not prev:
                 continue
+            d_pct = pct - float(prev.get("change_pct") or 0)
+            d_amt = max(0.0, float(row.get("amount") or 0)
+                        - float(prev.get("amount") or 0))
+            # 成交额门槛取「绝对值」与「该票自身成交额的一个比例」的大者：
+            # 只看绝对值会漏掉小票的快速拉升，只看比例又会让几十万成交的
+            # 僵尸股靠一次挂单跳价混进来。
+            if d_pct < _MOVE[w] or d_amt < max(_MIN_AMT[w],
+                                               float(row.get("amount") or 0) * 0.003):
+                continue
+            intensity = d_pct / w * 60
+            if best is None or intensity > best[0]:
+                best = (intensity, w, d_pct, d_amt)
+        if best is None:
+            continue
 
+        intensity, w, d_pct, d_amt = best
         sym = umap.get(code) or {}
-        score = pace * 50 + min(d_amt / 1e7, 8) * 3 + max(pct, 0) * 0.25
+        score = intensity * 12 + min(d_amt / 1e7, 8) * 3 + max(pct, 0) * 0.25
         industry = row.get("industry") or sym.get("industry") or ""
         out.append({
             "code": code,
@@ -369,12 +226,13 @@ def _surge_items(
             "price": round(price, 2),
             "change_pct": round(pct, 2),
             "delta_pct": round(d_pct, 2),
-            "amount": round(amount / 1e8, 2),
+            "window": w,
+            "amount": round(float(row.get("amount") or 0) / 1e8, 2),
             "delta_amount": round(d_amt / 1e8, 3),
             "turnover": round(float(row.get("turnover") or 0), 2),
             "industry": industry,
             "score": round(score, 1),
-            "detail": f"{elapsed:.1f}s 涨幅 +{d_pct:.2f}% · 额 +{d_amt / 1e4:.0f} 万"
+            "detail": f"{w}s 内 +{d_pct:.2f}% · 额 +{d_amt / 1e4:.0f} 万"
                       + (f" · {industry}" if industry else ""),
             "approx": False,
         })
@@ -383,14 +241,44 @@ def _surge_items(
     return out[:_SURGE_LIMIT]
 
 
+def _grid_limit_down(umap: dict) -> list[dict]:
+    """盘中跌停池：东财那个池子盘中恒返回空（实测今日 45 涨停 / 0 跌停，
+    昨天的才有 16 只），所以按「实时价 == 昨收 ×(1−幅度)」从网格自算。
+    幅度与热点页共用 `hotspot.limit_band`，两个页面才不会报出不同家数。
+    """
+    out: list[dict] = []
+    for row in livegrid.rows().values():
+        sym = umap.get(row["code"]) or {}
+        name = row.get("name") or sym.get("name") or ""
+        prev = float(row.get("prev_close") or 0)
+        price = float(row.get("price") or 0)
+        if prev <= 0 or price <= 0:
+            continue
+        floor = round(prev * (1 - hotspot.limit_band(row["code"], name)), 2)
+        # 用「等于」而不是「小于」：跌停价必然正好等于 round(昨收×(1−幅度),2)。
+        # 价格比算出来的跌停价还低，说明幅度假设错了（库里 ST 标记过期，
+        # 实际是 10% 的票被当成 5%），这种票宁可不算，也不能当成跌停报出去。
+        if abs(price - floor) > 0.011:
+            continue
+        out.append({
+            "code": row["code"], "name": name,
+            "price": price, "change_pct": float(row.get("change_pct") or 0),
+            "amount": float(row.get("amount") or 0), "turnover": 0.0,
+            "industry": row.get("industry") or sym.get("industry") or "",
+            "seal_fund": 0.0, "last_seal": "",
+        })
+    return out
+
+
 def _limit_down_items(engine, umap: dict) -> list[dict]:
-    as_of = (
-        engine.trade_date.isoformat()
-        if getattr(engine, "trade_date", None)
-        else _now().date().isoformat()
-    )
-    pool = hotspot._pool(engine, as_of)
-    rows = pool.get("down") or []
+    # 跌停池必须用今天：库里此刻还是上一个交易日，拿昨天的算等于把昨天的
+    # 封单当成此刻的。收盘后上游才有当日池子，盘中只能靠网格自算。
+    now = _now()
+    as_of = now.date().isoformat()
+    if is_live(session_state(now, as_of)):
+        rows = _grid_limit_down(umap)
+    else:
+        rows = hotspot._pool(engine, as_of).get("down") or []
     out: list[dict] = []
     for r in rows:
         code = r.get("code") or ""
@@ -471,9 +359,102 @@ def _large_buy_items(surge: list[dict], umap: dict) -> list[dict]:
     return out
 
 
+def _record(surge: list[dict]) -> None:
+    """把命中的拉升写进流水。同一只票 3 分钟内只记一条，避免刷屏。
+
+    流水是「用户离开页面也能回看」的载体：扫描线程 9:30 就开始跑，页面
+    10:20 打开时看到的空表格只是因为此刻没有异动，不代表今天没异动过。
+    """
+    if not surge:
+        return
+    seen = {(e["code"], e["window"]) for e in _EVENTS
+            if time.time() - e["ts"] < 180}
+    for row in surge:
+        if (row["code"], row["window"]) in seen:
+            continue
+        _EVENTS.appendleft({**row, "ts": time.time(),
+                            "at": _now().strftime("%H:%M:%S")})
+        _scan_stat["events"] += 1
+
+
+def _hot_by_industry(grid: dict[str, dict], limit: int = 8) -> list[dict]:
+    """盯盘池覆盖到的热门行业，只用于页面提示「这一轮在盯什么」。"""
+    agg: dict[str, list[float]] = {}
+    for row in grid.values():
+        ind = row.get("industry") or ""
+        pct = float(row.get("change_pct") or 0)
+        if not ind or pct < 3:
+            continue
+        agg.setdefault(ind, []).append(pct)
+    rows = [{"kind": "industry", "key": name, "name": name,
+             "count": len(v), "change_pct": round(sum(v) / len(v), 2)}
+            for name, v in agg.items()]
+    rows.sort(key=lambda r: (-r["count"], -r["change_pct"]))
+    return rows[:limit]
+
+
+def _scan_tick(*, force: bool = False) -> dict:
+    """跑一轮扫描。纯网络 + 内存，不碰数据库——它要在自己的线程里裸跑。"""
+    global _last_large, _hot_sectors
+    now = time.time()
+    livegrid.refresh(force=force)
+    grid = _grid_rows()
+    if not grid:
+        return {"surge": [], "large": []}
+
+    _refine_live(force=force)
+    surge = _surge_items(_live_frames(), {})
+    _record(surge)
+    with _LOCK:
+        _hot_sectors = _hot_by_industry(grid)
+    _scan_stat["ticks"] += 1
+
+    large: list[dict] = []
+    if surge and (force or now - _last_large >= _LARGE_GAP):
+        large = _large_buy_items(surge, {})
+        _last_large = time.time()
+    return {"surge": surge, "large": large}
+
+
+def _scanner_loop() -> None:
+    """常驻扫描：盘中每秒一帧，收盘/午休只睡。
+
+    为什么放在引擎里而不是 FastAPI 的后台任务：它只依赖行情源和自己的内存
+    状态，拿到 codes 之后与 web 层没有任何耦合，换 CLI 跑也一样。
+    """
+    global _large_cache
+    while True:
+        try:
+            state = session_state(_now(), _now().date().isoformat())
+            if is_live(state):
+                out = _scan_tick()
+                if out["large"]:
+                    with _LOCK:
+                        _large_cache = out["large"]
+            _scan_stat["error"] = ""
+        except Exception as exc:                              # noqa: BLE001
+            _scan_stat["error"] = f"{type(exc).__name__}: {exc}"
+        time.sleep(_LIVE_GAP)
+
+
+def start_scanner(codes: list[str], industries: dict[str, str]) -> bool:
+    """启动常驻扫描。`codes` / `industries` 由调用方从库里取一次。
+
+    网格线程在 `livegrid` 里独立跑，这里只负责秒级差分与流水记录。
+    """
+    global _scanner
+    livegrid.start(codes, industries)
+    if _scanner and _scanner.is_alive():
+        return False
+    _scanner = threading.Thread(target=_scanner_loop, name="anomaly-scan",
+                                daemon=True)
+    _scanner.start()
+    return True
+
+
 def build(engine, kind: str = "all", *, force: bool = False) -> dict:
     """返回短线异动列表。`kind`: all / surge / limit_down / large_buy"""
-    global _cached, _last_large, _large_cache, _watch
+    global _cached
     now = time.time()
     if not force and _cached and now - _cached[0] < _RESULT_TTL:
         payload = dict(_cached[1])
@@ -485,63 +466,60 @@ def build(engine, kind: str = "all", *, force: bool = False) -> dict:
     state = session_state(_now(), _now().date().isoformat())
     live = is_live(state)
 
-    if live or force or not _BASE:
+    # 常驻线程在跑时由它负责扫描，这里的调用只取结果；线程没起来（例如直接
+    # 用 CLI 或测试）就同步补一轮，保证接口本身不依赖启动顺序。
+    if live and not _grid_rows():
+        smap = engine.repo.symbol_map()
+        livegrid.ensure(list(smap), smap)
+    scanned = _scanner is not None and _scanner.is_alive()
+    if live and not scanned:
         try:
-            _discover(engine, force=force or not _BASE)
-        except Exception:  # noqa: BLE001
+            _scan_tick(force=force)
+        except Exception:                                    # noqa: BLE001
             pass
 
-    if live or force:
-        try:
-            _refine_live(force=force)
-        except Exception:  # noqa: BLE001
-            pass
-
-    live_frames = _live_frames()
-    base_frames = _base_frames()
-    if len(live_frames) >= 2:
-        surge = _surge_items(live_frames, umap, window=_LIVE_GAP)
-        as_src = live_frames
-        poll = _LIVE_GAP
-    elif live_frames:
-        # 只有一拍 hq：先用绝对涨幅弱信号，别空等
-        surge = _surge_items(live_frames, umap, window=_LIVE_GAP)
-        as_src = live_frames
-        poll = _LIVE_GAP
-    else:
-        surge, as_src, poll = [], base_frames, _DISCOVER_GAP
+    grid = _grid_rows()
+    frames = _live_frames()
+    with _LOCK:
+        larges = list(_large_cache) if live else []
+        sectors = list(_hot_sectors)
+        history = list(_EVENTS)[:60]
+    surge = _surge_items(frames, umap)
+    # 表格不能只认「此刻这一帧」：一只票 10:32 拉升、10:33 回落，报表上就
+    # 整个空了，而用户问的是「刚才谁在拉」。近 5 分钟命中的流水并进来，
+    # 按代码去重后仍按分数排。
+    have = {x["code"] for x in surge}
+    recent = [e for e in history if now - e["ts"] <= 300 and e["code"] not in have]
+    surge = surge + recent
 
     downs = _limit_down_items(engine, umap)
-
-    if live and surge and (force or now - _last_large >= _LARGE_GAP):
-        try:
-            _large_cache = _large_buy_items(surge, umap)
-            _last_large = time.time()
-        except Exception:  # noqa: BLE001
-            pass
-    larges = list(_large_cache) if live else []
-
-    with _LOCK:
-        _watch = {x["code"] for x in surge[:30]} | {x["code"] for x in larges[:10]}
-        sectors = list(_hot_sectors)
-
     items = surge + larges + downs
     rank = {"large_buy": 0, "surge": 1, "limit_down": 2}
     items.sort(key=lambda x: (rank.get(x["kind"], 9), -x["score"]))
 
-    as_of = (
-        dt.datetime.fromtimestamp(as_src[-1][0]).strftime("%H:%M:%S")
-        if as_src else None
-    )
+    # 上市板只由代码段决定，四条产生路径统一在这里补，流水里的历史同一份
+    for row in (*items, *history):
+        board = board_of(row["code"])
+        exchange = exchange_of(row["code"])
+        row["board_tag"] = board_tag(row["code"], board, exchange)
+        row["board_name"] = board_full(row["code"], board, exchange)
+
+    as_of = _now().strftime("%H:%M:%S") if (grid or _live_frames()) else None
     payload = {
         "as_of": as_of,
         "session": state,
         "session_label": session_label(state),
         "live": live,
-        "scan_gap": poll,
-        "discover_gap": _DISCOVER_GAP,
+        "scan_gap": _LIVE_GAP,
+        "grid_gap": _GRID_GAP,
+        "grid_size": len(grid),
+        "grid_ts": (dt.datetime.fromtimestamp(livegrid.stamp()).strftime("%H:%M:%S")
+                    if livegrid.stamp() else None),
+        "scanner": {**_scan_stat,
+                    "grid": livegrid.stats()["refreshes"],
+                    "running": bool(_scanner and _scanner.is_alive())},
         "sectors": sectors,
-        "available": bool(items) or bool(as_src),
+        "available": bool(items) or bool(grid),
         "summary": {
             "surge": len(surge),
             "large_buy": len(larges),
@@ -549,6 +527,7 @@ def build(engine, kind: str = "all", *, force: bool = False) -> dict:
             "total": len(items),
         },
         "items": items,
+        "history": history,
     }
     _cached = (time.time(), payload)
 

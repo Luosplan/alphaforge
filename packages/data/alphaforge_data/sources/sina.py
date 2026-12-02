@@ -37,6 +37,7 @@ HQ_HEADERS = {"Referer": "https://finance.sina.com.cn/"}
 NODE_ALL = "hs_a"
 
 
+
 def _json(text: str):
     body = text.strip()
     if not body or body in ("null", "[]"):

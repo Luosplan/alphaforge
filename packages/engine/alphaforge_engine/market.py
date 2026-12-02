@@ -495,6 +495,45 @@ class MarketEngine:
         return self.repo.quotes(codes)
 
     # ------------------------------------------------------------------ 实时
+    def live_sector_stocks(self, kind: str, key: str, limit: int = 40) -> dict | None:
+        """板块成分股的**当日**行情。
+
+        `repo.sector_stocks` 读 `factor`，那张表盘中停在上一个交易日——热点页
+        的板块榜已经是实时自算的，点开却看到昨天的成分股涨幅，数字对不上。
+        网格还没建立时返回 `None`，由调用方退回按日线的旧路径。
+        """
+        from alphaforge_core.universe import pc
+
+        from . import livegrid
+
+        quotes = livegrid.rows()
+        if not quotes:
+            return None
+        if kind == "concept":
+            rows = self.repo.conn.execute(
+                "SELECT code FROM sector_member WHERE sector_code = ?", (key,)
+            ).fetchall()
+        else:
+            rows = self.repo.conn.execute(
+                "SELECT code FROM symbol WHERE industry = ?", (key,)
+            ).fetchall()
+        codes = [r[0] for r in rows if r[0] in quotes]
+        items = []
+        for code in codes:
+            row = quotes[code]
+            pct = float(row["change_pct"])
+            items.append({
+                "code": code,
+                "name": row["name"],
+                "change_pct": round(pct, 2),
+                "amount": round(float(row["amount"]) / 1e8, 3),
+                "float_mv": round(float(row.get("float_mv") or 0), 2),
+                "limit_up": pct >= pc(code, bool(row.get("is_st"))) * 100 - 0.3,
+            })
+        items.sort(key=lambda r: (-r["change_pct"], -r["amount"]))
+        return {"date": dt.date.today().isoformat(), "total": len(items),
+                "live": True, "items": items[:limit]}
+
     def live_quotes(self, codes: list[str]) -> dict:
         """盘中报价：实时价 + 库里的静态字段。
 
@@ -581,6 +620,22 @@ class MarketEngine:
         return rows[:limit]
 
     # ------------------------------------------------------------------ 市场统计
+    def live_breadth(self) -> dict | None:
+        """盘中宽度：网格有数据就用网格，否则返回 None。
+
+        网格（15s 一轮）比 `snapshot` 更新，且涨跌停按「实时价 == 涨跌停价」
+        算，与热点页、异动页同一口径。三处各读各的源，同一屏会出现三个不同的
+        涨停家数，用户只会觉得数字是编的。
+        """
+        from . import hotspot, livegrid
+
+        quotes = livegrid.rows()
+        if not quotes:
+            return None
+        out = hotspot.live_breadth(quotes)
+        out["ts"] = dt.datetime.fromtimestamp(livegrid.stamp()).strftime("%Y-%m-%d %H:%M:%S")
+        return out
+
     def market_overview(self) -> dict:
         from .panorama import index_book, market_temperature
 
@@ -589,15 +644,19 @@ class MarketEngine:
         # `factor` 表里存的是上一个交易日的 `change_pct`，盘中直接拿它当
         # 「此刻多少只在涨」，开市后每个数字都是昨天的（11-30 盘中顶栏还写着
         # 11-27 的 1766 涨，实际 4107 涨）。
-        live = self.repo.market_breadth()
-        live_ts = str(live.get("ts") or "")
-        if live.get("fresh") and live_ts[:10] == dt.date.today().isoformat():
+        live = self.live_breadth()
+        if live:
+            live_ts = live["ts"]
+        else:
+            live = self.repo.market_breadth()
+            live_ts = str(live.get("ts") or "")
+            if not (live.get("fresh") and live_ts[:10] == dt.date.today().isoformat()):
+                live, live_ts = None, ""
+        if live:
             breadth = {**breadth,
                        "up": live["up"], "down": live["down"], "flat": live["flat"],
                        "limit_up": live["limit_up"], "limit_down": live["limit_down"],
                        "amount": live["amount"], "total": live["total"]}
-        else:
-            live_ts = ""
         book = index_book(self)
         hs300 = book.quote("000300.SH")
         temp = market_temperature(self)

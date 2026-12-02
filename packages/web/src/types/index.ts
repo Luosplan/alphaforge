@@ -1252,8 +1252,8 @@ export interface HotSector {
   kind: 'industry' | 'concept'
   /** 综合热度 0–100，退潮相位的已经被扣过分 */
   heat: number
-  /** 启动 / 加速 / 高潮 / 退潮 / 震荡 */
-  phase: string
+  /** 启动 / 加速 / 高潮 / 退潮 / 震荡；盘中不判相位，为 null */
+  phase: string | null
   /** 连涨天数 */
   streak: number
   /** 近 5 日阳线占比 % */
@@ -1277,6 +1277,9 @@ export interface HotSector {
   count: number
   lead?: string
   lead_code?: string
+  lead_pct?: number
+  /** 盘中自算的横截面，口径与收盘不同（市值加权 + 当日单根） */
+  approx?: boolean
   leaders?: Array<{ name: string; code: string; boards: number; seal_fund: number }>
 }
 
@@ -1338,6 +1341,10 @@ export interface HotLines {
 export interface LimitUpStock {
   code: string
   name: string
+  /** 上市板单字 tag：沪 / 深 / 创 / 科 / 北 */
+  board_tag: string
+  /** 完整说法：上交所主板 / 创业板 … */
+  board_name: string
   price: number
   change_pct: number
   /** 成交额（亿元） */
@@ -1382,6 +1389,10 @@ export interface LimitUpBoard {
 export interface AnomalyItem {
   code: string
   name: string
+  /** 上市板单字 tag：沪 / 深 / 创 / 科 / 北 */
+  board_tag: string
+  /** 完整说法：上交所主板 / 创业板 … */
+  board_name: string
   kind: 'surge' | 'limit_down' | 'large_buy'
   title: string
   price: number
@@ -1394,8 +1405,17 @@ export interface AnomalyItem {
   industry: string
   score: number
   detail: string
-  /** 快速大单为逐笔近似，非 Level-2 */
+    /** 快速大单为逐笔近似，非 Level-2 */
   approx: boolean
+  /** 命中的拉升窗口（秒），仅 surge 有 */
+  window?: number
+}
+
+/** 异动流水里的一条：多一个发生时间 */
+export interface AnomalyEvent extends AnomalyItem {
+  ts: number
+  /** HH:MM:SS */
+  at: string
 }
 
 /** /market/anomaly */
@@ -1404,9 +1424,22 @@ export interface AnomalyBoard {
   session: string
   session_label: string
   live: boolean
+  /** 秒级差分间隔 */
   scan_gap: number
-  /** 板块发现周期（秒） */
-  discover_gap?: number
+  /** 全市场网格间隔（秒） */
+  grid_gap?: number
+  /** 网格覆盖的股票数 */
+  grid_size?: number
+  /** 网格最近一次刷新时间 HH:MM:SS */
+  grid_ts?: string | null
+  /** 后台常驻扫描的状态 */
+  scanner?: {
+    running: boolean
+    ticks: number
+    grid: number
+    events: number
+    error: string
+  }
   /** 本轮盯住的热门板块 */
   sectors?: Array<{ kind: string; key: string; name: string; count: number }>
   available: boolean
@@ -1417,6 +1450,8 @@ export interface AnomalyBoard {
     total: number
   }
   items: AnomalyItem[]
+  /** 今日已记录的异动（按时间倒序），页面打开前发生的也在里面 */
+  history?: AnomalyEvent[]
 }
 
 /** 板块成分股的一行当日行情 */
@@ -1440,11 +1475,15 @@ export interface SectorStocks {
 export interface HotspotData {
   trade_date: string | null
   window: number
+  /** 盘中为 true：板块榜是实时自算的，只有一个窗口（今日） */
+  live?: boolean
+  /** 盘中快照时间 HH:MM:SS */
+  as_of?: string | null
   sectors: HotSector[]
   industry: HotSector[]
   concept: HotSector[]
-  /** 概念板块已经攒了几个交易日的快照，1 表示还没有历史 */
-  concept_days: number
+  /** 概念板块已经攒了几个交易日的快照，1 表示还没有历史；盘中为 null */
+  concept_days: number | null
   leaders: {
     date: string
     total: number

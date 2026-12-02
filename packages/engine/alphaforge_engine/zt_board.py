@@ -7,7 +7,10 @@
 
 from __future__ import annotations
 
+from alphaforge_core.universe import board_of, exchange_of
+
 from . import hotspot
+from .profile import board_full, board_tag
 
 
 def _fmt_row(row: dict, *, local: bool = False) -> dict:
@@ -16,9 +19,14 @@ def _fmt_row(row: dict, *, local: bool = False) -> dict:
     # 上游是元；本地因子表兜底时已经是亿元 × 1e8（见 hotspot._leaders_local）
     amount_yi = round(amount / 1e8, 2)
     seal = float(row.get("seal_fund") or 0)
+    code = row.get("code") or ""
+    board = board_of(code)
+    exchange = exchange_of(code)
     return {
-        "code": row.get("code") or "",
+        "code": code,
         "name": row.get("name") or "",
+        "board_tag": board_tag(code, board, exchange),
+        "board_name": board_full(code, board, exchange),
         "price": round(float(row.get("price") or 0), 2),
         "change_pct": round(float(row.get("change_pct") or 0), 2),
         "amount": amount_yi,
@@ -85,14 +93,29 @@ def _from_local(engine, date: str) -> list[dict]:
     return out
 
 
+def _default_date(engine) -> str | None:
+    """缺省看哪一天。盘中是今天，收盘后是库内最新交易日。
+
+    东财涨停池盘中就返回当日已封的票（2026-12-02 上午 10 点 45 只），而
+    `engine.trade_date` 还停在上一个交易日——两者混用就是「页面写着 12-01
+    收盘、实际今天已经 45 家涨停」。
+    """
+    import datetime as dt
+
+    from alphaforge_core.market_session import is_live, session_state
+
+    today = dt.date.today()
+    if is_live(session_state(dt.datetime.now(), today.isoformat())):
+        return today.isoformat()
+    return engine.trade_date.isoformat() if engine.trade_date else None
+
+
 def build(engine, date: str | None = None) -> dict:
     """每日涨停按板数分层。
 
     `tiers` 从高板到首板排：先看高度，再看同板内龙头分。
     """
-    as_of = (date or "").strip() or (
-        engine.trade_date.isoformat() if engine.trade_date else None
-    )
+    as_of = (date or "").strip() or _default_date(engine)
     if not as_of:
         return {
             "date": None, "available": False, "local": False,

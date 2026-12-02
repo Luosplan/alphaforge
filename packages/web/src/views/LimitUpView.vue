@@ -10,7 +10,7 @@ import { useRouter } from 'vue-router'
 import { api } from '@/api'
 import type { LimitUpBoard, LimitUpStock } from '@/types'
 import { useAppStore } from '@/stores/app'
-import { fmtPct, toneOf } from '@/utils/format'
+import { boardClass, fmtPct, toneOf } from '@/utils/format'
 
 const router = useRouter()
 const store = useAppStore()
@@ -91,13 +91,18 @@ onMounted(() => load())
       </div>
     </header>
 
-    <section class="panel">
+    <section class="panel list-panel">
       <div class="table-wrap" v-if="rows.length">
-        <el-table :data="rows" size="small" style="width: 100%" max-height="640">
-          <el-table-column label="标的" :min-width="store.isMobile ? 108 : 150">
+        <el-table :data="rows" size="small" style="width: 100%" height="100%">
+          <el-table-column label="标的" :min-width="store.isMobile ? 116 : 168">
             <template #default="{ row }">
               <button class="ident" type="button" @click="openStock(row.code)">
-                <span class="cn">{{ row.name }}</span>
+                <span class="nm">
+                  <span class="btag" :class="boardClass(row.board_tag)" :title="row.board_name">
+                    {{ row.board_tag }}
+                  </span>
+                  <span class="cn">{{ row.name }}</span>
+                </span>
                 <span class="cc num">{{ row.code }}</span>
               </button>
             </template>
@@ -160,9 +165,13 @@ onMounted(() => load())
   display: flex;
   flex-direction: column;
   gap: 12px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .head {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -227,8 +236,29 @@ onMounted(() => load())
   color: var(--af-brand);
 }
 
+.list-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .table-wrap {
+  flex: 1;
+  min-height: 0;
   padding: 4px 6px 8px;
+  display: flex;
+  flex-direction: column;
+}
+
+.table-wrap :deep(.el-table) {
+  flex: 1;
+  min-height: 0;
+}
+
+.table-wrap :deep(.el-table__inner-wrapper) {
+  height: 100%;
 }
 
 .ident {
@@ -246,6 +276,13 @@ onMounted(() => load())
   line-height: 1.3;
 }
 
+.nm {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
 .ident:hover .cn {
   color: var(--af-brand);
 }
@@ -253,6 +290,10 @@ onMounted(() => load())
 .cn {
   font-size: 13px;
   font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .cc {

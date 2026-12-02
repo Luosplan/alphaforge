@@ -30,11 +30,32 @@ import statistics
 import time
 from concurrent.futures import ThreadPoolExecutor
 
+from alphaforge_core.market_session import is_live, session_state
+from alphaforge_core.universe import board_of, pc
+
 WINDOWS: tuple[int, ...] = (1, 3, 5, 10, 20)
 
+
+def limit_band(code: str, name: str) -> float:
+    """涨跌停幅度。与 `universe.pc` 的差别只有 ST 这一档：
+
+    `pc` 把 ST 放在最前面无条件 5%，创业板的 ST 会被算成 5%（实际 20%）；
+    反过来库里 `is_st` 也可能是过期的（摘帽后名字还是 *ST 之外的情况），
+    所以这里按**名字**认 ST、按**代码前缀**认板块，两个来源互不覆盖。
+    退市整理期的「XX退」名字里没有 ST，按主板 10% 走，正好对上。
+    """
+    board = board_of(code)
+    if board == "北交所":
+        return 0.30
+    if board in ("创业板", "科创板"):
+        return 0.20
+    return 0.05 if name.replace("*", "").startswith("ST") else 0.10
+
 # 涨停池盘中会变（炸板、新封），但变化不频繁。5 分钟够用，也避免
-# 用户反复刷页面时把上游打爆。
+# 用户反复刷页面时把上游打爆。盘中对**今天**这一档要更快：炸板和新封
+# 都发生在分钟级，5 分钟会让「刚封的龙头」迟迟不出现。
 _POOL_TTL = 300.0
+_POOL_LIVE_TTL = 30.0
 _POOL_CACHE: dict[str, tuple[float, dict]] = {}
 
 # 板块横截面与逐日序列跟窗口无关，只在同步换了交易日之后才变。缓存下来
@@ -276,7 +297,12 @@ def _pool(engine, date: str) -> dict:
     except Exception:                                        # noqa: BLE001
         down = []
     payload = {"date": date, "up": up, "down": down, "available": bool(up)}
-    _POOL_CACHE[date] = (now, payload, _POOL_TTL if up else 60.0)
+    live_today = (
+        date == dt.date.today().isoformat()
+        and is_live(session_state(dt.datetime.now(), date))
+    )
+    ttl = _POOL_LIVE_TTL if live_today else _POOL_TTL
+    _POOL_CACHE[date] = (now, payload, ttl if up else 60.0)
     return payload
 
 
@@ -549,6 +575,259 @@ def lines(engine, limit: int = 8) -> dict:
     return {"date": last, "available": False, "items": []}
 
 
+# ---------------------------------------------------------------- 盘中实时
+#
+# 盘中板块榜**完全自算**：全市场实时网格 + 板块成员表，零上游请求。
+#
+# 为什么不用上游板块榜：东财 `push2` 的 clist 连发 8 次就整机拉黑（实测确实
+# 会挂掉并持续返回断连），新浪的板块榜是另一套分类（49 个粗行业）；而本地
+# `industry_rank` / `concept_rank` 聚合的是 `daily`，那表按设计只在收盘后
+# 写入。三条路里只有自算能同时做到「实时」「分类与本地一致」「不依赖上游」。
+
+_MEMBER_CACHE: dict[str, tuple[str, list[str]]] | None = None
+# 窗口基准价：{窗口天数: {代码: 该窗口起点的收盘价}}，按最新日线日期缓存。
+# 盘中要多窗口就必须有「N 个交易日前的收盘价」，而板块历史（sector_daily）
+# 还是空的——从个股日线自己算，比等板块逐日累积快得多。
+_BASE_CACHE: dict[str, dict[int, dict[str, float]]] = {}
+_BASE_MAX = max(WINDOWS)
+
+
+def _members(engine) -> dict[str, tuple[str, list[str]]]:
+    """概念 → (名称, 成分股)。静态数据，进程内只读一次。"""
+    global _MEMBER_CACHE
+    if _MEMBER_CACHE is not None:
+        return _MEMBER_CACHE
+    rows = engine.repo.conn.execute(
+        "SELECT s.code, s.name, m.code FROM sector s "
+        "JOIN sector_member m ON m.sector_code = s.code "
+        "WHERE s.kind = 'concept' ORDER BY s.code"
+    ).fetchall()
+    bag: dict[str, tuple[str, list[str]]] = {}
+    for code, name, stock in rows:
+        bag.setdefault(code, (name, []))[1].append(stock)
+    _MEMBER_CACHE = bag
+    return bag
+
+
+def _base_closes(engine) -> dict[int, dict[str, float]]:
+    """各窗口起点收盘价。`{1: {code: 昨收}, 3: {...}, 5: ..., 10: ..., 20: ...}`。
+
+    基准取「今天之前的第 N 个交易日」：N=1 就是昨收，N=5 是五个交易日前。
+    盘中最后那根日线还没写，所以起点只能是已收盘的交易日，当日涨幅用实时价
+    补——这正是「近 N 日含今日实时」的口径。
+    """
+    dates = [r[0] for r in engine.repo.conn.execute(
+        "SELECT DISTINCT date FROM daily ORDER BY date DESC LIMIT ?", (_BASE_MAX,)
+    ).fetchall()]
+    key = dates[0] if dates else ""
+    cached = _BASE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    if not dates:
+        return {}
+
+    by_date: dict[str, dict[str, float]] = {}
+    for date, code, close in engine.repo.conn.execute(
+        "SELECT date, code, close FROM daily WHERE date >= ? AND close > 0",
+        (dates[-1],),
+    ):
+        by_date.setdefault(date, {})[code] = float(close)
+    out = {w: by_date.get(dates[w - 1], {}) for w in WINDOWS if w <= len(dates)}
+    _BASE_CACHE.clear()
+    _BASE_CACHE[key] = out
+    return out
+
+
+def _sector_rows(groups: dict[str, tuple[str, list[str]]],
+                 quotes: dict[str, dict], kind: str, window: int = 1,
+                 bases: dict[int, dict[str, float]] | None = None) -> list[dict]:
+    """按成分股聚合成板块横截面。
+
+    涨幅按**流通市值加权**：等权会被一两只小票带飞（9 只的「航天装备」里
+    有一只涨停就 +11%），加权才对得上「这个行业整体涨了多少」的直觉。
+
+    多窗口用「实时价 / N 个交易日前收盘价」逐票算，再按市值加权——板块级
+    历史是空的，个股日线是齐的。
+    """
+    base = (bases or {}).get(window) or {}
+    out: list[dict] = []
+    for code, (name, stocks) in groups.items():
+        wsum = weight = 0.0
+        up = limit_up = total = 0
+        lead, lead_pct = "", -99.0
+        for c in stocks:
+            row = quotes.get(c)
+            if not row:
+                continue
+            pct = float(row.get("change_pct") or 0)
+            if window > 1:
+                start = base.get(c)
+                price = float(row.get("price") or 0)
+                if not start or price <= 0:
+                    continue
+                pct = (price / start - 1) * 100
+            # 新股首日没有涨跌幅限制（+283% 这种），留在横截面里会把整个
+            # 板块的涨幅抬到失真，直接不计入
+            band = limit_band(c, row.get("name") or "")
+            if abs(float(row.get("change_pct") or 0)) > band * 100 + 1:
+                continue
+            w = float(row.get("float_mv") or 0) or float(row.get("amount") or 0)
+            if w <= 0:
+                continue
+            wsum += pct * w
+            weight += w
+            total += 1
+            if pct > 0:
+                up += 1
+            if pct >= band * 100 - 0.3:
+                limit_up += 1
+            if pct > lead_pct:
+                lead_pct, lead = pct, row.get("name") or ""
+        if not total:
+            continue
+        out.append({
+            "code": code,
+            "name": name,
+            "kind": kind,
+            "window_pct": round(wsum / weight, 2) if weight else 0.0,
+            "pct_1d": round(wsum / weight, 2) if weight else 0.0,
+            f"pct_{window}d": round(wsum / weight, 2) if weight else 0.0,
+            "main_net": None,
+            "limit_up": limit_up,
+            "up": up,
+            "count": total,
+            "adv_ratio": round(up / total * 100, 1),
+            "lead": lead,
+            "lead_pct": round(lead_pct, 2) if lead_pct > -99 else 0.0,
+            "volratio": None,
+            "streak": 0,
+            "win_rate": 0.0,
+            "approx": True,
+        })
+    return out
+
+
+def _live_heat(items: list[dict]) -> list[dict]:
+    """盘中热度 = 当日涨幅的横截面分位。
+
+    不做加权合成：盘中问的就是「今天谁最强」，而涨停家数、红盘占比这两项
+    一旦参与打分，301 个板块里 1.5 个百分位的差距就能翻转排名——「卫星导航
+    +4.1%、0 家涨停」会被压到「物联网 +1.4%、3 家涨停」下面。它们是并列时
+    的次序依据（见 `_live_boards` 的排序键），不是权重。
+    """
+    rank = _pct_rank([it["window_pct"] for it in items])
+    vals = [it["window_pct"] for it in items]
+    med = statistics.median(vals) if vals else 0.0
+    for i, it in enumerate(items):
+        # 超额仍给：普跌日里「跌 2% 但跑赢 3%」才是信息，这一层盘中同样成立
+        it["rel_pct"] = round(it["window_pct"] - med, 2)
+        it["heat"] = round(rank[i], 1)
+        # 相位要历史（位置/速度/加速度），盘中不判；前端显示「—」
+        it["phase"] = None
+    return items
+
+
+def _live_boards(engine, window: int) -> dict:
+    from . import livegrid
+
+    quotes = livegrid.rows()
+    if not quotes:
+        smap = engine.repo.symbol_map()
+        livegrid.ensure(list(smap), smap)
+        livegrid.refresh(force=True)
+        quotes = livegrid.rows()
+
+    by_ind: dict[str, tuple[str, list[str]]] = {}
+    for code, row in quotes.items():
+        ind = row.get("industry") or ""
+        if ind:
+            by_ind.setdefault(ind, (ind, []))[1].append(code)
+
+    bases = _base_closes(engine) if window > 1 else None
+    industry = _sector_rows(by_ind, quotes, "industry", window, bases)
+    concept = _sector_rows(_members(engine), quotes, "concept", window, bases)
+    merged = _live_heat(industry + concept)
+    merged.sort(key=lambda x: (-x["heat"], -x["limit_up"], -x["adv_ratio"]))
+    today = dt.date.today().isoformat()
+    return {
+        "industry": sorted(industry, key=lambda x: x["heat"], reverse=True),
+        "concept": sorted(concept, key=lambda x: x["heat"], reverse=True),
+        "merged": merged,
+        "pool": _pool(engine, today),
+    }
+
+
+def live_breadth(quotes: dict[str, dict]) -> dict:
+    """盘中宽度直接用网格算，不读 `snapshot`。
+
+    `Repo.market_breadth` 是按 ±9.8% 粗判涨跌停的（文档里也写了「宁可少算」），
+    盘中拿它当涨跌停家数，ST 的 5%、双创的 20% 全部错位，页面会跟异动页对不上。
+    这里改成「实时价 == 涨跌停价」，与 `anomaly._grid_limit_down` 同一口径。
+    """
+    up = down = flat = limit_up = limit_down = 0
+    amount = 0.0
+    pcts: list[float] = []
+    for code, row in quotes.items():
+        chg = float(row.get("change_pct") or 0)
+        amount += float(row.get("amount") or 0)
+        pcts.append(chg)
+        if chg > 0:
+            up += 1
+        elif chg < 0:
+            down += 1
+        else:
+            flat += 1
+        prev = float(row.get("prev_close") or 0)
+        price = float(row.get("price") or 0)
+        if prev <= 0 or price <= 0:
+            continue
+        band = limit_band(code, row.get("name") or "")
+        if abs(price - round(prev * (1 + band), 2)) <= 0.011:
+            limit_up += 1
+        elif abs(price - round(prev * (1 - band), 2)) <= 0.011:
+            limit_down += 1
+    pcts.sort()
+    return {
+        "up": up, "down": down, "flat": flat,
+        "limit_up": limit_up, "limit_down": limit_down,
+        "median_pct": round(pcts[len(pcts) // 2], 2) if pcts else 0.0,
+        "amount": round(amount / 1e8, 1),
+        "total": len(quotes),
+    }
+
+
+def _build_live(engine, window: int, limit: int) -> dict:
+    today = dt.date.today().isoformat()
+    pack = _live_boards(engine, window)
+    leaders = _leaders(engine, pack["merged"], today, limit=8, pool=pack["pool"])
+    for it in pack["merged"][:limit * 2]:
+        hit = leaders["by_sector"].get(it["name"])
+        if hit:
+            it["leaders"] = [{"name": r["name"], "code": r["code"],
+                              "boards": r["boards"], "seal_fund": r["seal_fund"]}
+                             for r in hit]
+    from . import livegrid
+
+    breadth = live_breadth(livegrid.rows()) or engine.repo.market_breadth()
+    return {
+        "trade_date": today,
+        "window": window,
+        "live": True,
+        "as_of": dt.datetime.now().strftime("%H:%M:%S"),
+        "sectors": pack["merged"][:limit],
+        "industry": pack["industry"][:limit],
+        "concept": pack["concept"][:limit],
+        "concept_days": None,
+        "leaders": leaders,
+        "breadth": {
+            "up": breadth.get("up"), "down": breadth.get("down"),
+            "limit_up": breadth.get("limit_up"),
+            "limit_down": breadth.get("limit_down"),
+            "amount": breadth.get("amount"),
+        },
+    }
+
+
 # ---------------------------------------------------------------- 对外
 def build(engine, window: int = 5, limit: int = 12) -> dict:
     """热点总览。`window` 取 `WINDOWS` 里的值。
@@ -558,6 +837,9 @@ def build(engine, window: int = 5, limit: int = 12) -> dict:
     """
     if window not in WINDOWS:
         window = 5
+    if is_live(session_state(dt.datetime.now(), dt.date.today().isoformat())):
+        return _build_live(engine, window, limit)
+
     repo = engine.repo
     date = repo.trade_date()
     if not date:
@@ -584,6 +866,8 @@ def build(engine, window: int = 5, limit: int = 12) -> dict:
     return {
         "trade_date": date,
         "window": window,
+        "live": False,
+        "as_of": None,
         "sectors": pack["merged"][:limit],
         "industry": pack["industry"][:limit],
         "concept": pack["concept"][:limit],

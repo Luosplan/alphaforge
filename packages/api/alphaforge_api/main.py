@@ -135,6 +135,17 @@ def _load_reference_data():
     except Exception:                       # noqa: BLE001
         pass
 
+    # 异动扫描必须常驻：它原来只在 `/market/anomaly` 被调用时才跑，人不在
+    # 那一页就整段时间没有监听，页面一打开看到的空表格并不能说明今天没异动。
+    try:
+        from alphaforge_engine import anomaly
+        from alphaforge_api.deps import market as _mkt
+
+        rows = _mkt().repo.symbol_map()
+        anomaly.start_scanner(list(rows), rows)
+    except Exception:                       # noqa: BLE001
+        pass
+
 
 @app.exception_handler(ValueError)
 async def value_error_handler(request: Request, exc: ValueError):
