@@ -1837,3 +1837,37 @@ export interface StrategyDocItem {
   name: string
   summary: string
 }
+
+/** AI 分析：本次喂给模型的材料 */
+export interface AiSection {
+  id: string
+  label: string
+  chars: number
+}
+
+export interface AiBrief {
+  chars: number
+  sections: AiSection[]
+  /** 实际拼出来的材料原文，界面上可展开核对 */
+  text: string
+}
+
+export interface AiStatus extends LlmStatus {
+  scopes: Array<{ id: string; label: string }>
+}
+
+export interface AiTurn {
+  role: 'user' | 'assistant'
+  content: string
+}
+
+/** AI 分析里模型的一次工具调用（只读查询） */
+export interface AiToolCall {
+  id: string
+  name: string
+  phase: 'start' | 'done'
+  arguments?: string
+  ok?: boolean
+  summary?: string
+  ms?: number
+}

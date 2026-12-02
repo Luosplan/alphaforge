@@ -57,6 +57,12 @@ withDefaults(defineProps<{ name: string; collapsed?: boolean }>(), { collapsed: 
       <path d="M3.4 4.6h17.2l-6.6 7.5v6.3l-4 2.2v-8.5L3.4 4.6Z" />
     </template>
 
+    <!-- AI 分析：一大一小两颗星，主星表示回答，副星表示「接着追问」 -->
+    <template v-else-if="name === 'ai'">
+      <path d="M11 3.4l2.1 5.4 5.4 2.1-5.4 2.1L11 18.4l-2.1-5.4L3.5 10.9l5.4-2.1L11 3.4Z" />
+      <path d="M18.2 15.2l.9 2.2 2.2.9-2.2.9-.9 2.2-.9-2.2-2.2-.9 2.2-.9.9-2.2Z" />
+    </template>
+
     <!-- 计划卡：卡堆 -->
     <template v-else-if="name === 'signals'">
       <rect x="3.4" y="7.8" width="17.2" height="12.4" rx="2.4" />

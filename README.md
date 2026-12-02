@@ -93,7 +93,9 @@ alphaforge/
 │   │       ├── factor_board.py     # 读因子宽表（一次读完，条件与加权共用）
 │   │       ├── conditions.py       # 条件归一化 + 匹配 + 中文标签生成
 │   │       ├── nlquery.py          # 自然语言解析（规则为主）
-│   │       ├── llm.py              # 模型兜底解析（配了 key 才启用）
+│   │       ├── llm.py              # 模型兜底解析（配了 key 才启用）+ 通用对话 / 流式
+│   │       ├── analyst.py          # AI 分析：经验库 + 当前事实拼成对话材料
+│   │       ├── toolbox.py          # AI 分析可调用的 8 个只读工具（行情/K线/公告/资讯）
 │   │       ├── selector.py         # 三态执行：多因子 / 条件 / 混合 + 行业分散
 │   │       ├── panorama.py         # 7 大指数走势 + 市场温度 0–100
 │   │       ├── signal.py           # 区间计划卡生成（ATR + 布林 + 分批 + R:R）
@@ -110,14 +112,14 @@ alphaforge/
 │   │       ├── lab_store.py        # 实验室产物：模拟账户 / 回测 / 进化（可重算，与 store 分开）
 │   │       ├── deps.py             # 单例注入
 │   │       └── routers/            # auth / system / market / watchlist / portfolio
-│   │                               # select / signal / overview / lab / data / journal
+│   │                               # select / signal / overview / lab / data / journal / ai
 │   └── web/                        # 前端（只经 HTTP 访问后端）
 │       └── src/
 │           ├── styles/main.css     # 设计令牌 + 原子类 + Element 覆盖
 │           ├── constants/nav.ts    # 导航单一数据源（顶部 + 底部共用）
 │           ├── layouts/            # AppShell / SideBar / TopBar / BottomNav
 │           ├── views/              # Login / Overview / Market / Screener / Signals
-│           │                       # Portfolio / Lab / Journal（日记 + 经验库）
+│           │                       # Portfolio / Lab / Journal（日记 + 经验库）/ Analyze（AI 分析）
 │           ├── components/         # KLineChart / TimeShareChart / EquityChart
 │           │                       # ZoneLadder / PlanCardItem / FactorBars / MetricCard
 │           │                       # MarketPanorama / MarketGauge / Sparkline / IndexDrawer
@@ -182,6 +184,7 @@ core  ←  data  ←  engine  ←  api  →  web
 | M12 消息与告警 | `OverviewView` 风控提示区 | 🟡 P2 简化 | 仅页面内提示，无推送通道 |
 | M13 回测 | `engine/backtest.py` + `LabView` | ✅ P1 完成 | 250 日面板重放、次日开盘成交、ATR 三档止盈止损、净值/交易/持仓明细；口径见「实验室」一节 |
 | M14 多账户 | `routers/system.py` + `SettingsDrawer.vue` | 🟡 P2 部分 | 单账户；账户设置已可配成本口径与购买权限 |
+| AI 分析 | `engine/analyst.py` + `engine/toolbox.py` + `routers/ai.py` + `AnalyzeView` | ✅ 完成 | 经验库 + 当前事实拼成材料，SSE 流式对话；缺的数字走 8 个只读工具现查；材料可勾选、可核对，回答不落盘 |
 
 ### 个人设置（账户口径）
 
@@ -365,6 +368,78 @@ core  ←  data  ←  engine  ←  api  →  web
 - 选股复核（`paper._next_plans`）：模型只能**否决**、不能新增、不能改仓位；没把握就放行。
 未配置模型或调用失败时照常挂单——一段网络故障不该让账户当天停摆
 
+### AI 分析（`/ai`，材料现拼 + 流式回答）
+
+经验库对人是笔记，对模型是上下文。`/ai` 把两者接起来：左栏勾选材料，右栏直接问
+「现在这批持仓哪只最该先走」，模型读完材料再回答，像对话一样连续追问。
+
+材料分四块，**每次提问都重拼**（不复用上一次的）：
+
+| 材料 | 内容 | 来源 |
+| --- | --- | --- |
+| 大盘与行业 | 涨跌家数、涨停/跌停、成交额、沪深300、市场温度、行业主力净流入前五 | `market_overview` / `industry_flow` |
+| 账户与持仓 | 合并净值、仓位、今日盈亏、逐票成本/现价/浮盈/距止损、待成交委托 | `portfolio.build_live_portfolio` |
+| 策略与计划 | 四条战法的参数、模拟盘净值与胜率、回测收益/回撤/卡玛、进化代次、今日计划卡 | `/lab/overview` |
+| 经验库 | `data/strategy-docs/*.md` 每篇截前 2600 字 + 复盘《经验》 | `strategy_docs` / `journal` |
+
+几条硬约束：
+
+- **数字只能来自材料或工具**。材料之外缺的现价、涨跌幅、K 线、公告，模型自己去查；
+  查不到才说「数据里没有」。与盘中盯盘（`aiwatch`）同一纪律——模型可以组织、归因、排序，
+  不许发明价格和指标
+- **经验与数据冲突要明说**。经验库写「加移动止盈提高收益」，而今天的持仓在回吐，
+  回答必须写清「经验是 X、今天是 Y、我倾向哪边」，而不是挑一个顺耳的讲
+- **材料可核对**。`GET /ai/brief` 返回实际拼出的原文，页面「材料」抽屉直接显示，
+  怀疑它胡说时先看喂进去的是什么
+- **不落盘**。对话只在当前页面生命周期内存在，不写 `store.json` 也不写库：
+  一次问答不应该改变账户状态，改参数仍然要走回测与进化
+- 未配置模型时页面照常打开，只把 `.env` 缺项和上游报错贴在左栏，不假装在思考
+
+**材料外面的事，让它自己去查。** 只喂材料有个绕不过去的死角：材料是「昨天的、粗粒度的」，
+问「川润现在什么价」只能得到「数据里没有」。所以 `engine/toolbox.py` 给模型挂了 8 个
+只读工具，走标准 `tools` 协议，由模型自己决定调不调、调几次：
+
+| 工具 | 拿什么 | 通道 |
+| --- | --- | --- |
+| `search_stock` | 代码 ↔ 名称（模糊） | 本地标的表 |
+| `get_quote` | 现价、涨跌幅、量额、涨跌停价、距涨停 | 实时快照 |
+| `get_kline` | 近 N 日 OHLC、MA20、ATR14、区间高低 | 本地日线 |
+| `get_limit_up` | 某日涨停池、连板数、封单 | 当日快照 |
+| `get_portfolio` | 持仓、成本、浮盈、距止损 | 与页面同一份 `build_live_portfolio` |
+| `get_plans` | 当日计划卡、建仓区、仓位建议 | `/lab` |
+| `get_announcements` | 公告标题、日期、链接 | 东财 `np-anotice-stock` |
+| `search_news` | 资讯标题、媒体、摘要、链接 | 东财 `search-api-web` |
+
+边界写死在 `Toolbox` 里，模型改不了：
+
+- **只读**。没有下单、没有改参数、没有写文件——一次问答不该改变账户状态
+- **白名单**。模型只能喊出上面 8 个名字；改代码加工具就是改白名单，不是改提示词
+- **有上限**。`MAX_STEPS=4`、`MAX_TOOL_CALLS=6`、单个结果截断 4000 字：
+  防止它在一个查不到的代码上绕圈，也防止一次对话把上下文撑爆
+- **结果回灌成 `role:"tool"`**，模型下一轮看到的是工具真正返回的文本，不是它自己的猜测。
+  `get_quote` 这类按带后缀形式（`002272.SZ`）查库，入参只给 6 位数字时由 `_full_code()` 补后缀
+- **拿不到就报错给模型看**（`{"ok":false,"text":"..."}`）：让它知道是「查不到」还是
+  「代码不存在」，而不是拿一个空结果当「价格为 0」继续编
+
+前端把工具轨迹画在气泡里（`查实时行情 川润股份 12.75（+7.05%）110ms`）：
+模型说「我查了」时，你得能看见它到底查了什么、拿到什么、花了多久。
+轨迹只用于本地展示，回传给模型的历史里会剥掉——每轮都是重新查的，
+留着只会让它误以为上一轮的数据还新鲜。
+
+流式走 `POST /ai/stream`（SSE）：先发 `meta`（模型名、材料字数、分段），再逐段 `delta`，
+中间按需穿插 `tool`（开始/完成两态，含耗时与结果摘要），结束 `done`，失败 `error`。
+前端用 `fetch` 读流而不是 axios——后者的 XHR 适配器拿不到增量，
+十几秒的一动不动与卡死没有区别。
+
+**停流必须看得见。** 上游排队或连接半开时，服务端会安静地等 socket，页面则停在半句话上，
+看起来就是「坏了」。所以：
+
+- 服务端把读流放进线程，主生成器每 10 秒发一条 SSE 注释行（`: ping`）保活；模型读超时 90 秒
+- 前端以心跳区分两种停住：25 秒没增量但有心跳 → 提示「上游可能在排队」；25 秒连心跳都没有
+  → 提示「断流」，两种都保留已生成内容，可停止后重新生成
+- 增量按 60ms 合批再写进响应式文本：逐段更新会让整段 markdown 每秒重排几十次，
+  长回答时先卡的是渲染而不是网络
+
 ---
 
 ## 4. 快速开始
@@ -448,9 +523,9 @@ python -m uvicorn alphaforge_api.main:app --host 0.0.0.0 --port 8000 \
 | `AF_AUTH_SESSION_DAYS` | `7` | 登录有效期（天） |
 | `AF_AUTH_DISABLED` | 空 | 置 `1` 时关掉登录守卫，供本地审计 / 截图脚本使用 |
 | `AF_CORS_ORIGINS` | `localhost:5173,…` | 允许的跨域来源 |
-| `AF_LLM_BASE_URL` | 空 | AI 问股的模型兜底，不配则纯规则解析 |
+| `AF_LLM_BASE_URL` | 空 | 三处用到模型：AI 问股兜底、盯盘/复盘、AI 分析对话；不配则前两处退回规则版、`/ai` 只提示缺项 |
 | `AF_LLM_API_KEY` | 空 | 同上 |
-| `AF_LLM_MODEL` | `gpt-4o-mini` | 同上 |
+| `AF_LLM_MODEL` | `gpt-4o-mini` | 同上（DeepSeek 用 `deepseek-chat`） |
 
 ### 登录与安全
 
@@ -591,6 +666,10 @@ node scripts/shots.cjs "/overview,/market" 1440x1000 tag   # 分区截图
 | POST | `/journal/rebuild?date=` | 重写某天的 md（默认最新交易日） |
 | POST | `/journal/lessons` | 重写滚动《经验》（有模型用模型，没有用统计口径） |
 | GET | `/journal/export` | 整本经验库合成一个 md（备份 / 换模型复读） |
+| GET | `/ai/status` | 模型接入状态 + 可用材料范围（`scopes`） |
+| GET | `/ai/brief?scopes=` | 这次会喂给模型的材料原文与分段字数（可核对） |
+| POST | `/ai/chat` | 非流式对话：材料 + 历史 → 一段回答（含工具调用，最多 4 轮 / 6 次） |
+| POST | `/ai/stream` | 流式对话：SSE，`meta` / `delta` / `tool` / `done` / `error` 五类事件 + `: ping` 心跳 |
 
 交互式文档：`/api/docs`
 

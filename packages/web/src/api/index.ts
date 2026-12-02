@@ -60,6 +60,8 @@ import type {
   SectorStocks,
   LhbData,
   LhbStockDetail,
+  AiBrief,
+  AiStatus,
 } from '@/types'
 
 export const api = {
@@ -255,6 +257,11 @@ export const api = {
         items: LabPlanCard[]
       }>
     }>('/lab/plans'),
+
+  // AI 分析：材料由后端现拼，流式回答见 `@/api/ai`
+  aiStatus: () => http.get<AiStatus>('/ai/status'),
+  aiBrief: (scopes: string[]) =>
+    http.get<AiBrief>('/ai/brief', { params: { scopes: scopes.join(',') } }),
 }
 
 /** 单策略详情：账户快照 + 完整回测 + 进化结果 + 毕业判定 */

@@ -15,7 +15,7 @@ from ..lab_store import get_lab
 router = APIRouter(prefix="/overview", tags=["overview"])
 
 
-def _lab_plans() -> list[dict]:
+def lab_plans() -> list[dict]:
     """与 `/lab/plans` 同源：各策略模拟账户当日计划卡，按左栏顺序摊平。
 
     总览以前走 `signal.active_plans`（选股 Top-N），和策略页不是同一批卡，
@@ -51,7 +51,7 @@ def overview(request: Request, days: int = 90):
     bench = benchmark_curve(engine, days)
     bench_base = bench[0]["value"] if bench else 1
 
-    plans = _lab_plans()
+    plans = lab_plans()
     # 待成交 = 真挂了单；已进区间 = 现价落在建仓区（与策略页口径一致）
     pending_plans = [p for p in plans if p.get("order_tone") == "brand"]
     triggered = [p for p in plans if p.get("live_status") == "已进入建仓区"]

@@ -22,8 +22,8 @@ export interface NavGroup {
 /**
  * 信息架构（2026-12 重构）：
  *
- * 主路径 5 项：今日 → 持仓 → 策略 → 市场 → 选股
- * 系统项：数据 / 盯盘 / 日记（桌面侧栏二级；手机从工作条或策略进）
+ * 主路径 4 项：今日 → 持仓 → 策略 → AI 分析
+ * 研究 2 项：市场 / 选股；系统项：数据 / 盯盘 / 日记（桌面侧栏二级；手机从工作条或策略进）
  *
  * 已合并：热点、龙虎并进「市场」；知识库并进「策略」；同步独立成「数据」页。
  */
@@ -35,6 +35,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { name: 'overview', to: '/', label: '今日', icon: 'overview' },
       { name: 'portfolio', to: '/portfolio', label: '持仓', icon: 'portfolio' },
       { name: 'lab', to: '/lab', label: '策略', icon: 'lab' },
+      { name: 'ai', to: '/ai', label: 'AI 分析', short: 'AI', icon: 'ai' },
     ],
   },
   {
@@ -64,6 +65,7 @@ export const MOBILE_NAV: NavItem[] = [
   { name: 'overview', to: '/', label: '今日', icon: 'overview' },
   { name: 'portfolio', to: '/portfolio', label: '持仓', icon: 'portfolio' },
   { name: 'lab', to: '/lab', label: '策略', icon: 'lab' },
+  { name: 'ai', to: '/ai', label: 'AI 分析', short: 'AI', icon: 'ai' },
   { name: 'market', to: '/market', label: '市场', icon: 'market' },
   { name: 'screener', to: '/screener', label: '选股', icon: 'screener' },
 ]

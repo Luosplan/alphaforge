@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 from urllib.parse import quote
 
 from .base import FetchError, fetch_json
@@ -664,3 +665,58 @@ def lhb_seats(date: str) -> list[dict]:
             "seat_type": _seat_type(seat),
         })
     return out
+
+
+# ---------------------------------------------------------------- 资讯与公告
+# 这两个接口都不走 datacenter：公告在 `np-anotice-stock`，全文检索在
+# `search-api-web`，都是东财自己的 Web 前端在用的通道，实测稳定、无需鉴权。
+# 与 `push2` 不同，它们没有 8 连拉黑的问题——真正的原因是调用频率本来就低
+# （只有用户在 AI 分析里追问某只票时才会打一次）。
+ANNOUNCE = "https://np-anotice-stock.eastmoney.com/api/security/ann"
+NEWS_SEARCH = "https://search-api-web.eastmoney.com/search/jsonp"
+
+
+def announcements(code: str, limit: int = 8) -> list[dict]:
+    """个股公告列表（新→旧）。`code` 只取前 6 位数字，兼容 002272.SZ 这类写法。"""
+    num = "".join(ch for ch in str(code) if ch.isdigit())[:6]
+    got = fetch_json(
+        f"{ANNOUNCE}?sr=-1&page_size={limit}&page_index=1"
+        f"&ann_type=A&client_source=web&stock_list={num}",
+        timeout=10,
+    )
+    rows = (got.get("data") or {}).get("list") or []
+    return [
+        {
+            "date": str(row.get("notice_date") or "")[:10],
+            "title": row.get("title") or "",
+            "type": ((row.get("columns") or [{}])[0].get("column_name") or ""),
+            "url": (f"https://data.eastmoney.com/notices/detail/{num}/"
+                    f"{row.get('art_code')}.html"),
+        }
+        for row in rows
+    ]
+
+
+def search_news(keyword: str, limit: int = 8) -> list[dict]:
+    """东财全文检索，按时间倒序。只回标题、摘要与原文链接，正文留给点开的人。"""
+    param = {
+        "uid": "", "keyword": keyword, "type": ["cmsArticleWebOld"],
+        "client": "web", "clientType": "web", "clientVersion": "curr",
+        "param": {"cmsArticleWebOld": {
+            "searchScope": "default", "sort": "time", "pageIndex": 1,
+            "pageSize": limit, "preTag": "", "postTag": "",
+        }},
+    }
+    url = f"{NEWS_SEARCH}?cb=cb&param=" + quote(json.dumps(param, ensure_ascii=False))
+    got = fetch_json(url, timeout=12)
+    rows = (got.get("result") or {}).get("cmsArticleWebOld") or []
+    return [
+        {
+            "date": str(row.get("date") or "")[:16],
+            "title": row.get("title") or "",
+            "media": row.get("mediaName") or "",
+            "summary": (row.get("content") or "")[:180],
+            "url": row.get("url") or "",
+        }
+        for row in rows
+    ]

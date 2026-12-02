@@ -52,6 +52,7 @@ from fastapi.responses import FileResponse, JSONResponse      # noqa: E402
 from fastapi.staticfiles import StaticFiles                   # noqa: E402
 
 from alphaforge_api import __version__, auth                  # noqa: E402
+from alphaforge_api.routers import ai as ai_router            # noqa: E402
 from alphaforge_api.routers import auth as auth_router        # noqa: E402
 from alphaforge_api.routers import data as data_router        # noqa: E402
 from alphaforge_api.routers import journal as journal_router  # noqa: E402
@@ -87,7 +88,8 @@ app.add_middleware(
 )
 
 for module in (auth_router, system, market, watchlist, portfolio, select, signal,
-               overview, lab_router, strategy_docs_router, data_router, journal_router):
+               overview, lab_router, strategy_docs_router, ai_router,
+               data_router, journal_router):
     app.include_router(module.router, prefix=API_PREFIX)
 
 

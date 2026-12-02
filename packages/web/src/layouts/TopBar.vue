@@ -28,6 +28,7 @@ const PAGE_SUB: Record<string, string> = {
   portfolio: '模拟账户与持仓',
   trades: '成交流水详情',
   lab: '回测 · 模拟 · 成交 · 进化',
+  ai: '结合经验库与当前数据对话',
   data: '同步与库状态',
   watch: '盘中盯盘状态',
   journal: '收盘复盘日记',

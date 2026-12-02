@@ -161,6 +161,86 @@ def chat(messages: list[dict], *, temperature: float = 0.3,
         return None
 
 
+def chat_stream(messages: list[dict], *, temperature: float = 0.3,
+                timeout: int = 180):
+    """流式对话：逐段 yield 增量文本。
+
+    与 `chat` 的唯一差别是 `stream=true` 与增量解析。一次分析要十几秒，
+    等整段回来再渲染，页面十几秒不动，看起来就是卡死了。失败同样只记
+    `_LAST` 不抛——调用方把 `status()["last_error"]` 转成一条错误事件。
+    """
+    for kind, payload in chat_stream_events(messages, temperature=temperature,
+                                            timeout=timeout):
+        if kind == "delta":
+            yield payload
+
+
+def chat_stream_events(messages: list[dict], *, temperature: float = 0.3,
+                       timeout: int = 90, tools: list[dict] | None = None):
+    """流式对话，并把工具调用拼好交出来。
+
+    yield `("delta", 文本)` 与 `("tools", [{"id","name","arguments"}])`。
+    工具参数在流里是**分片**到达的（`{"co` / `de": "002272"}`），必须按
+    `index` 攒到一起再解析，边收边解析会得到一堆半截 JSON。
+    """
+    if not enabled() or not messages:
+        return
+    base, key, model = _config()
+    payload: dict = {"model": model, "temperature": temperature,
+                     "messages": messages, "stream": True}
+    if tools:
+        payload["tools"] = tools
+    request = urllib.request.Request(
+        f"{base}/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+        method="POST",
+    )
+    calls: dict[int, dict] = {}
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            for raw in response:
+                line = raw.decode("utf-8", "ignore").strip()
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    body = json.loads(data)
+                except json.JSONDecodeError:
+                    # 有些网关会在流里插心跳 / 注释行，跳过即可
+                    continue
+                choices = body.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                text = delta.get("content")
+                if text:
+                    yield ("delta", text)
+                for part in delta.get("tool_calls") or []:
+                    slot = calls.setdefault(int(part.get("index") or 0),
+                                            {"id": "", "name": "", "arguments": ""})
+                    if part.get("id"):
+                        slot["id"] = part["id"]
+                    fn = part.get("function") or {}
+                    slot["name"] += fn.get("name") or ""
+                    slot["arguments"] += fn.get("arguments") or ""
+        _record_ok()
+    except urllib.error.HTTPError as exc:
+        try:
+            detail = exc.read().decode("utf-8", "ignore")[:240]
+        except Exception:                                # noqa: BLE001
+            detail = ""
+        _record_fail(f"HTTP {exc.code} {detail}".strip())
+        return
+    except Exception as exc:                             # noqa: BLE001
+        _record_fail(f"{type(exc).__name__}: {exc}")
+        return
+    if calls:
+        yield ("tools", [calls[i] for i in sorted(calls)])
+
+
 def chat_json(messages: list[dict], *, temperature: float = 0.3,
               timeout: int = 40) -> dict | None:
     """要一段 JSON 回来。模型爱裹 ```json 围栏，这里统一剥掉再解析。"""
