@@ -154,29 +154,43 @@ const indicatorOptions = [
    这里在发起加载前记下位置，等新布局稳定后再还回去。 */
 let keepScroll = -1
 
+/* 这页的滚动发生在自己身上（MarketShell 把子页拉满 `.body` 高度、外层
+   overflow:hidden），文档和 `.content` 的 scrollTop 永远是 0——位置保持
+   必须读写 `.market`，否则记下来的、还回去的都是 0。 */
+function scroller() {
+  return document.querySelector<HTMLElement>('.market')
+}
+
+function saveScroll() {
+  keepScroll = scroller()?.scrollTop ?? -1
+}
+
 function restoreScroll() {
   if (keepScroll < 0) return
   const target = keepScroll
   keepScroll = -1
-  /* 新布局可能还没长回原高度，这时 scrollTo 会被浏览器夹到新的最大滚动值上；
-     隔 120ms、420ms 再补两次，等图/面板都渲染完就能落到原位。用户在这几百
-     毫秒里自己滚了就不动他了。 */
-  const apply = () => {
-    if (Math.abs(window.scrollY - target) > 2) window.scrollTo(0, target)
+  /* 切标的后高度是分段长回来的：图表要重建，公司资料要异步拉一次，长度还因票
+     而异。这期间赋值会被浏览器夹到当时的最大滚动值上，所以按拍重试到真的落位；
+     用户自己滚了（滚轮/触摸）就立刻停手，不跟人抢。 */
+  let until = Date.now() + 2000
+  const stop = () => {
+    until = 0
   }
-  nextTick(() => {
-    requestAnimationFrame(() => {
-      apply()
-      window.setTimeout(apply, 120)
-      window.setTimeout(apply, 420)
-    })
-  })
+  const apply = () => {
+    const el = scroller()
+    if (!el || Date.now() > until) return
+    if (Math.abs(el.scrollTop - target) > 2) el.scrollTop = target
+    if (Math.abs(el.scrollTop - target) > 2) window.setTimeout(apply, 100)
+  }
+  window.addEventListener('wheel', stop, { once: true, passive: true })
+  window.addEventListener('touchmove', stop, { once: true, passive: true })
+  nextTick(() => requestAnimationFrame(apply))
 }
 
 async function loadChart() {
   loading.value = true
   // 切周期 / 切复权也会重建图表，统一在这里兜住滚动位置
-  if (keepScroll < 0) keepScroll = window.scrollY
+  if (keepScroll < 0) saveScroll()
   try {
     if (freq.value === 'min') {
       minuteData.value = await api.minute(code.value)
@@ -327,7 +341,7 @@ async function loadGroups() {
 
 function select(codeValue: string) {
   if (codeValue === code.value) return
-  keepScroll = window.scrollY
+  saveScroll()
   code.value = codeValue
   // 同步写回 URL：刷新、分享、浏览器前进后退都能回到同一只标的
   if (route.query.code !== codeValue) {
@@ -356,7 +370,7 @@ watch(
   (value) => {
     const next = typeof value === 'string' ? value : ''
     if (next && next !== code.value) {
-      keepScroll = window.scrollY
+      saveScroll()
       code.value = next
     }
   },
@@ -700,6 +714,12 @@ function flowHeight(net: number) {
   grid-template-columns: 268px minmax(0, 1fr);
   gap: 16px;
   align-items: stretch;
+  /* 壳（MarketShell）把所有子页拉满 `.body` 高度并 overflow:hidden，这是为
+     涨停/热点/龙虎榜那种表内滚动设计的；个股页比一屏高，得自己滚，
+     否则主力资金与公司面板会被裁掉、整页又滚不动。同理这里要充当
+     左栏 sticky 与 cqh 的参照容器。 */
+  overflow-y: auto;
+  container-type: size;
 }
 
 /* 全景条独占首行：不加这行会掉进第一列的 268px 里 */
@@ -743,12 +763,13 @@ function flowHeight(net: number) {
   font-weight: 550;
 }
 
-/* 滚动容器从文档换成了内容区，sticky 的参照边也跟着从视口顶变成内容区顶，
-   原来的 74px（顶栏 + 状态条）现在会变成一段空白。 */
+/* sticky 的参照是 `.market`（真正的滚动容器），所以高度上限要跟它的可视高度
+   对齐。写 `100vh - 104px` 是把顶栏和状态条的高度猜进算式里，视口一矮就猜错，
+   自选列表底部会被裁掉一截；`cqh` 直接取滚动容器的可用高度。 */
 .watch {
   position: sticky;
   top: 0;
-  max-height: calc(100vh - 104px);
+  max-height: 100cqh;
   display: flex;
   flex-direction: column;
   padding: 14px 8px 10px;
@@ -1276,6 +1297,10 @@ function flowHeight(net: number) {
     position: static;
     max-height: none;
     order: 2;
+    /* 单列后自选独占一行：默认 stretch 会按 max-content 算行高，而列表的
+       `flex:1 + min-height:0` 在 max-content 下塌成 0，整块只剩标题那么高
+       （实测 26px，自选整块看不见）。让它按内容挑高。 */
+    align-self: start;
   }
   .main-col {
     order: 1;
