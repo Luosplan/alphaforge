@@ -443,8 +443,10 @@ function flowHeight(net: number) {
 </script>
 
 <template>
-  <div class="market">
-    <!-- 市场全景：温度 + 宽度 + 7 大指数。跨两列独占首行。
+  <div class="market-page">
+    <!-- 市场全景：温度 + 宽度 + 7 大指数。留在滚动区之外常驻——
+         它要是跟着 K 线滚走，sticky 的左栏首屏就少掉整整一行，
+         自选列表最后一只永远差五十来像素露不出来。
          平板/手机默认收起，避免第一屏全是宏观数据、把当前标的挤到屏幕外 -->
     <button v-if="panoCollapsible" class="pano-toggle" type="button" @click="panoOpen = !panoOpen">
       <span class="pt-title">市场全景</span>
@@ -458,6 +460,7 @@ function flowHeight(net: number) {
       @select="openIndex"
     />
 
+    <div class="market">
     <!-- 左侧自选 -->
     <aside class="watch panel">
       <div class="watch-head">
@@ -703,12 +706,20 @@ function flowHeight(net: number) {
         </div>
       </div>
     </section>
+    </div>
 
     <IndexDrawer v-model="indexCode" @pick="pickStock" />
   </div>
 </template>
 
 <style scoped>
+.market-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+
 .market {
   display: grid;
   grid-template-columns: 268px minmax(0, 1fr);
@@ -716,16 +727,12 @@ function flowHeight(net: number) {
   align-items: stretch;
   /* 壳（MarketShell）把所有子页拉满 `.body` 高度并 overflow:hidden，这是为
      涨停/热点/龙虎榜那种表内滚动设计的；个股页比一屏高，得自己滚，
-     否则主力资金与公司面板会被裁掉、整页又滚不动。同理这里要充当
-     左栏 sticky 与 cqh 的参照容器。 */
+     否则主力资金与公司面板会被裁掉、整页又滚不动。它同时是左栏 sticky
+     与 `cqh` 的参照容器。 */
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   container-type: size;
-}
-
-/* 全景条独占首行：不加这行会掉进第一列的 268px 里 */
-.pano,
-.pano-toggle {
-  grid-column: 1 / -1;
 }
 
 .pano-toggle {
